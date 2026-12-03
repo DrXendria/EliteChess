@@ -22,6 +22,9 @@ python -m PyInstaller \
     --add-data "resources:resources" \
     main.py
 
+# Remove bundled libfontconfig so the RPM uses the target distro's native fontconfig & fonts
+rm -f dist/elite-chess/_internal/libfontconfig.so*
+
 echo "=== [3/3] Fedora/RHEL için .rpm Paketi Oluşturuluyor ==="
 if command -v rpmbuild >/dev/null 2>&1; then
     mkdir -p build/rpmbuild/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}

@@ -94,43 +94,17 @@ class TunnelReader(QThread):
                 
 
                 if "https://" in clean_line:
-
-                    # Look for tunnel URLs (trycloudflare.com, localhost.run, serveo.net)
-
-                    match = re.search(r'(https://[a-zA-Z0-9._-]+\.trycloudflare\.com)', clean_line)
-
-                    if not match:
-
-                        # Generic https URL but filter out non-tunnel links
-
-                        match = re.search(r'(https://[^\s"\x1b]+)', clean_line)
-
-                        if match:
-
-                            url = match.group(1).rstrip('.,)')
-
-                            # Filter out documentation/settings links
-
-                            skip_words = ["developers", "github", "console", "settings", 
-
-                                         "cloudflare.com", "one.dash", "support"]
-
-                            if any(w in url for w in skip_words) and "trycloudflare" not in url:
-
-                                match = None
-
-                    
+                    # Strict allowlist of real tunnel domains (never match registry.npmjs.org, docs, github, etc.)
+                    match = re.search(
+                        r'(https://[a-zA-Z0-9._-]+\.(?:trycloudflare\.com|lhr\.life|localhost\.run|serveo\.net|ngrok-free\.app|ngrok\.io))',
+                        clean_line
+                    )
 
                     if match:
-
-                        url = match.group(1).rstrip('.,')
-
-                        self.log_received.emit(f"<b>✓ Link Tespit Edildi.</b> Tünel hazırlanıyor...")
-
+                        url = match.group(1).rstrip('.,)')
+                        self.log_received.emit("<b>✓ Link Tespit Edildi.</b> Tünel hazırlanıyor...")
                         time.sleep(3)  # Brief wait for tunnel stabilization
-
                         self._url_emitted = True
-
                         self.url_found.emit(url)
 
         except Exception:

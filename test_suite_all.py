@@ -555,6 +555,21 @@ class TestFideComplianceAndFeatures(unittest.TestCase):
         set_lang("tr")
         self.assertEqual(tr("tab_standings"), "Sıralama")
 
+    def test_tunnel_url_regex_ignores_npm_and_docs(self):
+        """Ensure TunnelReader only matches real tunnel domains, ignoring registry.npmjs.org etc."""
+        import re
+        pattern = re.compile(
+            r'(https://[a-zA-Z0-9._-]+\.(?:trycloudflare\.com|lhr\.life|localhost\.run|serveo\.net|ngrok-free\.app|ngrok\.io))'
+        )
+        self.assertIsNone(pattern.search("npm http fetch GET 200 https://registry.npmjs.org/cloudflared 120ms"))
+        self.assertIsNone(pattern.search("Docs: https://developers.cloudflare.com/cloudflare-one/"))
+        m_cf = pattern.search("|  https://happy-chess-42.trycloudflare.com  |")
+        self.assertIsNotNone(m_cf)
+        self.assertEqual(m_cf.group(1), "https://happy-chess-42.trycloudflare.com")
+        m_lhr = pattern.search("abc123.lhr.life tunneled with tls termination, https://abc123.lhr.life")
+        self.assertIsNotNone(m_lhr)
+        self.assertEqual(m_lhr.group(1), "https://abc123.lhr.life")
+
 
 if __name__ == "__main__":
     unittest.main()
