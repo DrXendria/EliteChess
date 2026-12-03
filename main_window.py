@@ -3880,8 +3880,12 @@ class MainWindow(QMainWindow):
         if self.cf_process and self.cf_process.poll() is None:
             try:
                 self.cf_process.terminate()
-                self.cf_process.wait(1000)
-            except:
+                self.cf_process.wait(timeout=3)
+            except Exception:
+                try:
+                    self.cf_process.kill()
+                except Exception:
+                    pass
                 if os.name == 'nt':
                     subprocess.run(['taskkill', '/F', '/T', '/PID', str(self.cf_process.pid)], shell=True, capture_output=True)
             self.cf_process = None
@@ -3897,6 +3901,7 @@ class MainWindow(QMainWindow):
 
         port = getattr(self.server_thread, "port", 8080)
         target_url = f"http://127.0.0.1:{port}"
+        cf_args = ["tunnel", "--no-autoupdate", "--protocol", "http2", "--url", target_url]
 
         if os.name == 'nt':
             try:
@@ -3906,7 +3911,7 @@ class MainWindow(QMainWindow):
 
         cf_path = shutil.which("cloudflared")
         if cf_path:
-            self._run_cloudflare_process([cf_path, "tunnel", "--no-autoupdate", "--url", target_url])
+            self._run_cloudflare_process([cf_path] + cf_args)
             return
 
         bin_name = "cloudflared.exe" if os.name == "nt" else "cloudflared"
@@ -3919,20 +3924,28 @@ class MainWindow(QMainWindow):
 
         for local_exe in possible_paths:
             if os.path.isfile(local_exe):
-                self._run_cloudflare_process([local_exe, "tunnel", "--no-autoupdate", "--url", target_url])
+                self._run_cloudflare_process([local_exe] + cf_args)
                 return
 
-        npx_path = shutil.which("npx")
-        if npx_path:
-            self._run_cloudflare_process([npx_path, "-y", "cloudflared", "tunnel", "--no-autoupdate", "--url", target_url], is_npx=True)
-            return
-
-        reply = QMessageBox.question(self, "Araç Eksik", "Cloudflare Tunnel bulunamadı. İndirmek ister misiniz?", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        reply = QMessageBox.question(
+            self,
+            "Cloudflare Tunnel İndir",
+            "Resmi cloudflared aracı sistemde bulunamadı.\n"
+            f"Otomatik olarak indirilsin mi?\n({user_bin})",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
         if reply == QMessageBox.StandardButton.Yes:
             self.btn_start_cf.setEnabled(False)
-            self.btn_start_cf.setText("⏳ İndiriliyor...")
+            self.btn_start_cf.setText("⏳ Resmi cloudflared indiriliyor...")
+            self.txt_broadcast_log.append("Resmi Cloudflare Tunnel (cloudflared) GitHub'dan indiriliyor...")
             self.cf_dl = CloudflareDownloader()
-            self.cf_dl.finished.connect(lambda path: (self.btn_start_cf.setEnabled(True), self._run_cloudflare_process([path, "tunnel", "--no-autoupdate", "--url", target_url])))
+            self.cf_dl.finished.connect(
+                lambda path: (
+                    self.btn_start_cf.setEnabled(True),
+                    self.txt_broadcast_log.append(f"✓ İndirildi: {path}"),
+                    self._run_cloudflare_process([path] + cf_args),
+                )
+            )
             self.cf_dl.error.connect(self._on_download_error)
             self.cf_dl.start()
 
