@@ -140,39 +140,39 @@ class TunnelReader(QThread):
 
 
 class CloudflareDownloader(QThread):
-
     finished = pyqtSignal(str)
-
     error = pyqtSignal(str)
 
-
-
     def run(self):
-
         try:
+            import platform, stat
+            sys_name = platform.system().lower()
+            arch = platform.machine().lower()
+            bin_dir = os.path.join(os.path.expanduser("~"), "SCTM_Data", "bin")
+            os.makedirs(bin_dir, exist_ok=True)
 
-            # Standalone binary for Windows 64-bit
+            if sys_name == "windows":
+                url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
+                target = os.path.join(bin_dir, "cloudflared.exe")
+            elif sys_name == "linux":
+                if arch in ("aarch64", "arm64"):
+                    url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64"
+                else:
+                    url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
+                target = os.path.join(bin_dir, "cloudflared")
+            else:
+                raise RuntimeError(f"Otomatik cloudflared indirme bu platformda desteklenmiyor: {sys_name}")
 
-            url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
-
-            target = os.path.join(os.getcwd(), "cloudflared.exe")
-
-            
-
-            # Simple download
-
-            with urllib.request.urlopen(url) as response, open(target, 'wb') as out_file:
-
+            with urllib.request.urlopen(url, timeout=60) as response, open(target, 'wb') as out_file:
                 shutil.copyfileobj(response, out_file)
 
-            
+            if os.name != "nt":
+                st = os.stat(target)
+                os.chmod(target, st.st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
 
             self.finished.emit(target)
-
         except Exception as e:
-
             self.error.emit(str(e))
-
 
 
 from models import (
@@ -180,10 +180,16 @@ from models import (
     TournamentType, TieBreakType, Title, turkish_sort_key
 )
 from pairing import generate_pairings, swap_match_colors
-from tiebreak import calculate_all_standings
-from tournament_io import save_tournament, load_tournament, export_html, export_excel, export_trf
+from tiebreak import calculate_all_standings, calculate_team_standings
+from tournament_io import save_tournament, load_tournament, export_html, export_excel, export_trf, export_pdf_report
+from qr_utils import generate_qr_pixmap, generate_qr_data_uri
+from i18n import tr, set_lang, load_saved_lang
 
-from dialogs import TournamentDialog, PlayerDialog, TeamDialog, FideSearchDialog, PlayerListImportDialog, PlayerDetailsDialog, DashboardDialog, UnpairedPlayersDialog
+from dialogs import (
+    TournamentDialog, PlayerDialog, TeamDialog, FideSearchDialog,
+    PlayerListImportDialog, PlayerDetailsDialog, DashboardDialog,
+    UnpairedPlayersDialog, ManualPairingDialog, CategoryPrizesDialog
+)
 
 # --- MERGED FROM widgets.py ---
 
@@ -1351,10 +1357,8 @@ class MainWindow(QMainWindow):
         
 
         # Initialize database
-
         init_db()
-
-        
+        load_saved_lang()
 
         self.current_theme = AppTheme.SYSTEM
 
@@ -1395,6 +1399,7 @@ class MainWindow(QMainWindow):
         self._create_statusbar()
 
         self._apply_theme(self.current_theme)
+        self._refresh_language_ui()
 
         
 
@@ -1415,57 +1420,37 @@ class MainWindow(QMainWindow):
 
 
         # File
+        self.file_menu = menubar.addMenu(tr("menu_file"))
+        file_menu = self.file_menu
 
-        file_menu = menubar.addMenu("Dosya")
-
-
-
-        dash_act = QAction("Ana Ekran (Dashboard)", self)
-
+        self.dash_act = QAction(tr("act_dashboard"), self)
+        dash_act = self.dash_act
         dash_act.triggered.connect(self._show_dashboard)
-
         file_menu.addAction(dash_act)
-
-
 
         file_menu.addSeparator()
 
-
-
-        new_act = QAction("Yeni Turnuva", self)
-
+        self.new_act = QAction(tr("act_new"), self)
+        new_act = self.new_act
         new_act.setShortcut(QKeySequence.StandardKey.New)
-
         new_act.triggered.connect(self._new_tournament)
-
         file_menu.addAction(new_act)
 
-
-
-        open_act = QAction("Turnuva Aç...", self)
-
+        self.open_act = QAction(tr("act_open"), self)
+        open_act = self.open_act
         open_act.setShortcut(QKeySequence.StandardKey.Open)
-
         open_act.triggered.connect(self._open_tournament)
-
         file_menu.addAction(open_act)
 
-
-
-        save_act = QAction("Kaydet", self)
-
+        self.save_act = QAction(tr("act_save"), self)
+        save_act = self.save_act
         save_act.setShortcut(QKeySequence.StandardKey.Save)
-
         save_act.triggered.connect(self._save_tournament)
-
         file_menu.addAction(save_act)
 
-
-
-        save_as_act = QAction("Farklı Kaydet...", self)
-
+        self.save_as_act = QAction(tr("act_save_as"), self)
+        save_as_act = self.save_as_act
         save_as_act.setShortcut(QKeySequence.StandardKey.SaveAs)
-
         save_as_act.triggered.connect(self._save_tournament_as)
 
         file_menu.addAction(save_as_act)
@@ -1492,6 +1477,32 @@ class MainWindow(QMainWindow):
         trf_act.triggered.connect(self._export_trf)
         file_menu.addAction(trf_act)
 
+        self.pdf_menu = file_menu.addMenu(tr("menu_pdf"))
+        pdf_menu = self.pdf_menu
+        self.pdf_standings_act = QAction(tr("act_pdf_standings"), self)
+        self.pdf_standings_act.triggered.connect(lambda: self._export_pdf("standings"))
+        pdf_menu.addAction(self.pdf_standings_act)
+
+        self.pdf_pairings_act = QAction(tr("act_pdf_pairings"), self)
+        self.pdf_pairings_act.triggered.connect(lambda: self._export_pdf("pairings"))
+        pdf_menu.addAction(self.pdf_pairings_act)
+
+        self.pdf_start_act = QAction(tr("act_pdf_start"), self)
+        self.pdf_start_act.triggered.connect(lambda: self._export_pdf("starting_rank"))
+        pdf_menu.addAction(self.pdf_start_act)
+
+        self.pdf_slips_act = QAction(tr("act_pdf_slips"), self)
+        self.pdf_slips_act.triggered.connect(lambda: self._export_pdf("result_slips"))
+        pdf_menu.addAction(self.pdf_slips_act)
+
+        self.pdf_cats_act = QAction(tr("act_pdf_cats"), self)
+        self.pdf_cats_act.triggered.connect(lambda: self._export_pdf("categories"))
+        pdf_menu.addAction(self.pdf_cats_act)
+
+        self.cat_dlg_act = QAction(tr("act_categories"), self)
+        self.cat_dlg_act.triggered.connect(self._open_category_prizes)
+        file_menu.addAction(self.cat_dlg_act)
+
 
 
         file_menu.addSeparator()
@@ -1509,8 +1520,8 @@ class MainWindow(QMainWindow):
 
 
         # Edit
-
-        edit_menu = menubar.addMenu("Düzenle")
+        self.edit_menu = menubar.addMenu(tr("menu_edit"))
+        edit_menu = self.edit_menu
 
 
 
@@ -1567,66 +1578,55 @@ class MainWindow(QMainWindow):
 
 
         # Pairings
+        self.pair_menu = menubar.addMenu(tr("menu_pair"))
+        pair_menu = self.pair_menu
 
-        pair_menu = menubar.addMenu("Eşleştirme")
-
-
-
-        auto_pair_act = QAction("Otomatik Eşleştir", self)
-
+        self.auto_pair_act = QAction(tr("act_auto_pair"), self)
+        auto_pair_act = self.auto_pair_act
         auto_pair_act.setShortcut(QKeySequence("F9"))
-
         auto_pair_act.triggered.connect(self._generate_pairings)
-
         pair_menu.addAction(auto_pair_act)
 
-
-
-        delete_round_act = QAction("Turu Sil", self)
-
+        self.delete_round_act = QAction(tr("act_delete_round"), self)
+        delete_round_act = self.delete_round_act
         delete_round_act.triggered.connect(self._delete_current_round)
-
         pair_menu.addAction(delete_round_act)
 
-
-
         # Rounds
+        self.round_menu = menubar.addMenu(tr("menu_rounds"))
+        round_menu = self.round_menu
 
-        round_menu = menubar.addMenu("Turlar")
-
-
-
-        complete_act = QAction("Turu Tamamla", self)
-
+        self.complete_act = QAction(tr("act_complete_round"), self)
+        complete_act = self.complete_act
         complete_act.setShortcut(QKeySequence("F10"))
-
         complete_act.triggered.connect(self._complete_round)
-
         round_menu.addAction(complete_act)
 
-
-
-
-
         # View
+        self.view_menu = menubar.addMenu(tr("menu_view"))
+        view_menu = self.view_menu
 
-        view_menu = menubar.addMenu("Görünüm")
-
-
-
-        theme_menu = view_menu.addMenu("Tema")
+        self.theme_menu = view_menu.addMenu(tr("menu_theme"))
+        theme_menu = self.theme_menu
 
         for theme in AppTheme:
-
             act = QAction(theme.display_name, self)
-
             act.triggered.connect(lambda checked, t=theme: self._apply_theme(t))
-
             theme_menu.addAction(act)
 
+        self.lang_menu = view_menu.addMenu(tr("menu_language"))
+        tr_act = QAction("Türkçe (TR)", self)
+        tr_act.triggered.connect(lambda: self._switch_language("tr"))
+        self.lang_menu.addAction(tr_act)
+        en_act = QAction("English (EN)", self)
+        en_act.triggered.connect(lambda: self._switch_language("en"))
+        self.lang_menu.addAction(en_act)
+
         # Help
-        help_menu = menubar.addMenu("Yardım")
-        about_act = QAction("Hakkında...", self)
+        self.help_menu = menubar.addMenu(tr("menu_help"))
+        help_menu = self.help_menu
+        self.about_act = QAction(tr("act_about"), self)
+        about_act = self.about_act
         about_act.triggered.connect(self._show_about)
         help_menu.addAction(about_act)
 
@@ -1996,6 +1996,16 @@ class MainWindow(QMainWindow):
         btn_complete.clicked.connect(self._complete_round)
         btn_layout.addWidget(btn_complete)
 
+        btn_manual = QPushButton(" Manuel Düzenle")
+        btn_manual.setToolTip("Mevcut turda renk takası veya masa değişimi yapın (FIDE C1 kontrollü).")
+        btn_manual.clicked.connect(self._open_manual_pairing_editor)
+        btn_layout.addWidget(btn_manual)
+
+        btn_slips = QPushButton(" Sonuç Fişleri (PDF)")
+        btn_slips.setToolTip("Aktif tur için yazdırılabilir A4 masa sonuç fişleri oluşturur.")
+        btn_slips.clicked.connect(lambda: self._export_pdf("result_slips"))
+        btn_layout.addWidget(btn_slips)
+
         btn_delete = QPushButton(" Turu Sil")
         btn_delete.setIcon(get_app_icon(["edit-delete"], local_svg="edit-delete.svg"))
         btn_delete.setIconSize(QSize(16, 16))
@@ -2011,17 +2021,29 @@ class MainWindow(QMainWindow):
 
 
     def _create_standings_tab(self):
-
         widget = QWidget()
-
         layout = QVBoxLayout(widget)
 
-
+        # Team Standings (shown automatically in Team Swiss / when teams exist)
+        self.team_standings_group = QGroupBox(tr("team_standings_title"))
+        team_layout = QVBoxLayout(self.team_standings_group)
+        self.team_standings_table = QTableWidget()
+        self.team_standings_table.setColumnCount(6)
+        self.team_standings_table.setHorizontalHeaderLabels([
+            tr("col_rank"), tr("col_team"), tr("col_mp"),
+            tr("col_gp"), tr("col_tbh"), tr("col_members")
+        ])
+        self.team_standings_table.setAlternatingRowColors(True)
+        self.team_standings_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.team_standings_table.verticalHeader().setVisible(False)
+        self.team_standings_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.team_standings_table.setMaximumHeight(240)
+        team_layout.addWidget(self.team_standings_table)
+        self.team_standings_group.setVisible(False)
+        layout.addWidget(self.team_standings_group)
 
         self.standings_table = StandingsTable()
-
         self.standings_table.cellDoubleClicked.connect(self._on_standings_double_click)
-
         layout.addWidget(self.standings_table)
 
 
@@ -2545,9 +2567,81 @@ class MainWindow(QMainWindow):
 
         self.standings_table.update_standings(standings, self.tournament)
 
+        # Update Team Standings view when in Team Swiss or teams exist
+        if hasattr(self, "team_standings_group"):
+            show_teams = (
+                self.tournament.tournament_type == TournamentType.TEAM_SWISS
+                or len(self.tournament.teams) > 0
+            )
+            self.team_standings_group.setVisible(show_teams)
+            if show_teams:
+                t_standings = calculate_team_standings(self.tournament)
+                self.team_standings_table.setRowCount(len(t_standings))
+                for row_i, ts in enumerate(t_standings):
+                    tm = ts["team"]
+                    vals = [
+                        str(ts["rank"]),
+                        tm.name,
+                        f"{ts['match_points']:.1f}",
+                        f"{ts['game_points']:.1f}",
+                        f"{ts['team_buchholz']:.1f}",
+                        str(len(tm.player_ids)),
+                    ]
+                    for col_i, val in enumerate(vals):
+                        it = QTableWidgetItem(val)
+                        if col_i != 1:
+                            it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                        self.team_standings_table.setItem(row_i, col_i, it)
+
         if hasattr(self, 'crosstable_widget'):
 
             self.crosstable_widget.update_table(standings, self.tournament)
+
+    def _switch_language(self, lang: str):
+        set_lang(lang)
+        self._refresh_language_ui()
+        self.status_bar.showMessage(tr("lang_changed_msg"), 4000)
+
+    def _refresh_language_ui(self):
+        """Instantly refresh menus, tabs, and headers to the active language (TR / EN)."""
+        if hasattr(self, "file_menu"):
+            self.file_menu.setTitle(tr("menu_file"))
+            self.edit_menu.setTitle(tr("menu_edit"))
+            self.pair_menu.setTitle(tr("menu_pair"))
+            self.round_menu.setTitle(tr("menu_rounds"))
+            self.view_menu.setTitle(tr("menu_view"))
+            self.theme_menu.setTitle(tr("menu_theme"))
+            self.lang_menu.setTitle(tr("menu_language"))
+            self.help_menu.setTitle(tr("menu_help"))
+            self.pdf_menu.setTitle(tr("menu_pdf"))
+            self.dash_act.setText(tr("act_dashboard"))
+            self.new_act.setText(tr("act_new"))
+            self.open_act.setText(tr("act_open"))
+            self.save_act.setText(tr("act_save"))
+            self.save_as_act.setText(tr("act_save_as"))
+            self.pdf_standings_act.setText(tr("act_pdf_standings"))
+            self.pdf_pairings_act.setText(tr("act_pdf_pairings"))
+            self.pdf_start_act.setText(tr("act_pdf_start"))
+            self.pdf_slips_act.setText(tr("act_pdf_slips"))
+            self.pdf_cats_act.setText(tr("act_pdf_cats"))
+            self.cat_dlg_act.setText(tr("act_categories"))
+            self.auto_pair_act.setText(tr("act_auto_pair"))
+            self.delete_round_act.setText(tr("act_delete_round"))
+            self.complete_act.setText(tr("act_complete_round"))
+            self.about_act.setText(tr("act_about"))
+        if hasattr(self, "tab_widget") and self.tab_widget.count() >= 6:
+            tab_keys = [
+                "tab_tournament", "tab_players", "tab_rounds",
+                "tab_standings", "tab_crosstable", "tab_broadcast"
+            ]
+            for idx, key in enumerate(tab_keys):
+                self.tab_widget.setTabText(idx, tr(key))
+        if hasattr(self, "team_standings_group"):
+            self.team_standings_group.setTitle(tr("team_standings_title"))
+            self.team_standings_table.setHorizontalHeaderLabels([
+                tr("col_rank"), tr("col_team"), tr("col_mp"),
+                tr("col_gp"), tr("col_tbh"), tr("col_members")
+            ])
 
 
 
@@ -2745,6 +2839,49 @@ class MainWindow(QMainWindow):
                 QMessageBox.information(self, "Başarılı", "FIDE TRF dosyası başarıyla oluşturuldu!")
             else:
                 QMessageBox.critical(self, "Hata", "TRF dosyası oluşturulamadı!")
+
+    def _export_pdf(self, report_type: str):
+        labels = {
+            "standings": ("Sıralama PDF Kaydet", f"{self.tournament.name}_Siralama.pdf"),
+            "pairings": ("Eşlendirme PDF Kaydet", f"{self.tournament.name}_Tur{self.tournament.current_round}.pdf"),
+            "starting_rank": ("Başlangıç Listesi PDF Kaydet", f"{self.tournament.name}_Baslangic.pdf"),
+            "result_slips": ("Sonuç Fişleri PDF Kaydet", f"{self.tournament.name}_Tur{self.tournament.current_round}_Fisler.pdf"),
+            "categories": ("Kategori & Ödül PDF Kaydet", f"{self.tournament.name}_Oduller.pdf"),
+        }
+        title, default_name = labels.get(report_type, ("PDF Kaydet", f"{self.tournament.name}.pdf"))
+        r_num = self.round_combo.currentData() if hasattr(self, "round_combo") and self.round_combo.currentData() else self.tournament.current_round
+        if report_type in ("pairings", "result_slips") and not r_num:
+            QMessageBox.warning(self, "Uyarı", "Henüz eşlendirilmiş bir tur bulunmuyor.")
+            return
+        filepath, _ = QFileDialog.getSaveFileName(self, title, default_name, "PDF Dosyası (*.pdf)")
+        if filepath:
+            if export_pdf_report(self.tournament, filepath, report_type=report_type, round_number=r_num):
+                QMessageBox.information(self, "Başarılı", f"PDF raporu başarıyla oluşturuldu:\n{filepath}")
+            else:
+                QMessageBox.critical(self, "Hata", "PDF raporu oluşturulamadı!")
+
+    def _open_manual_pairing_editor(self):
+        if not self.tournament.rounds:
+            QMessageBox.warning(self, "Uyarı", "Düzenlenecek bir tur bulunmuyor.")
+            return
+        r_num = self.round_combo.currentData() or self.tournament.current_round
+        rnd = next((r for r in self.tournament.rounds if r.round_number == r_num), None)
+        if not rnd:
+            return
+        if rnd.is_completed:
+            QMessageBox.warning(self, "Uyarı", "Tamamlanmış bir turun eşlendirmeleri manuel düzenlenemez.")
+            return
+        dlg = ManualPairingDialog(self.tournament, rnd, self)
+        if dlg.exec():
+            rnd.matches = dlg.get_matches()
+            self._load_round()
+            if self.server_thread:
+                self.server_thread.update_tournament(self.tournament)
+            self.status_bar.showMessage(f"Tur {rnd.round_number} eşlendirmeleri manuel olarak güncellendi.", 4000)
+
+    def _open_category_prizes(self):
+        dlg = CategoryPrizesDialog(self.tournament, self)
+        dlg.exec()
 
 
 
@@ -3476,7 +3613,27 @@ class MainWindow(QMainWindow):
 
         layout.addWidget(ssh_group)
 
-        
+        # QR Code Group (Live Broadcast Sharing)
+        qr_group = QGroupBox("Salon Paylaşımı — QR Kod")
+        qr_layout = QHBoxLayout(qr_group)
+        self.lbl_qr_code = QLabel("Canlı yayın linki oluştuğunda\nQR kod burada görünecektir.")
+        self.lbl_qr_code.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_qr_code.setFixedSize(160, 160)
+        self.lbl_qr_code.setStyleSheet("border: 1px dashed #64748b; border-radius: 8px; color: #64748b; font-size: 11px;")
+        qr_layout.addWidget(self.lbl_qr_code)
+
+        qr_ctrl = QVBoxLayout()
+        self.lbl_qr_hint = QLabel("Oyuncular telefon kamerasıyla okutup canlı eşlendirme ve sıralamayı anında görebilir.")
+        self.lbl_qr_hint.setWordWrap(True)
+        qr_ctrl.addWidget(self.lbl_qr_hint)
+        self.btn_qr_poster = QPushButton("QR Afişi PDF Kaydet")
+        self.btn_qr_poster.setEnabled(False)
+        self.btn_qr_poster.clicked.connect(self._export_qr_poster_pdf)
+        qr_ctrl.addWidget(self.btn_qr_poster)
+        qr_ctrl.addStretch()
+        qr_layout.addLayout(qr_ctrl, 1)
+        layout.addWidget(qr_group)
+        self._active_broadcast_url = ""
 
         # Connection Log
 
@@ -3534,7 +3691,9 @@ class MainWindow(QMainWindow):
 
                 local_ip = socket.gethostbyname(hostname)
 
-                self.lbl_local_url.setText(f'<a href="http://{local_ip}:8080" style="color: #2563eb;">http://{local_ip}:8080</a>')
+                local_url = f"http://{local_ip}:8080"
+                self.lbl_local_url.setText(f'<a href="{local_url}" style="color: #2563eb;">{local_url}</a>')
+                self._update_broadcast_qr(local_url)
 
                 
 
@@ -3725,6 +3884,7 @@ class MainWindow(QMainWindow):
         self.status_bar.showMessage(f"Hızlı yayın aktif: {url}", 5000)
 
         self.btn_copy_link.setEnabled(True)
+        self._update_broadcast_qr(url)
 
         
 
@@ -3761,62 +3921,113 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Uyarı", "Önce web sunucusunu başlatmalısınız!")
             return
 
+        port = getattr(self.server_thread, "port", 8080)
+        target_url = f"http://127.0.0.1:{port}"
+
         if os.name == 'nt':
             try:
                 subprocess.run(['taskkill', '/F', '/IM', 'cloudflared.exe', '/T'], shell=True, capture_output=True)
-            except: pass
+            except Exception:
+                pass
+
+        cf_path = shutil.which("cloudflared")
+        if cf_path:
+            self._run_cloudflare_process([cf_path, "tunnel", "--no-autoupdate", "--url", target_url])
+            return
+
+        bin_name = "cloudflared.exe" if os.name == "nt" else "cloudflared"
+        user_bin = os.path.join(os.path.expanduser("~"), "SCTM_Data", "bin", bin_name)
+        possible_paths = [
+            user_bin,
+            os.path.join(os.getcwd(), bin_name),
+            os.path.join(os.getcwd(), "dist", bin_name),
+        ]
+
+        for local_exe in possible_paths:
+            if os.path.isfile(local_exe):
+                self._run_cloudflare_process([local_exe, "tunnel", "--no-autoupdate", "--url", target_url])
+                return
 
         npx_path = shutil.which("npx")
-        cf_path = shutil.which("cloudflared")
-        
         if npx_path:
-            self._run_cloudflare_process(["npx", "-y", "cloudflared", "tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:8080"], is_npx=True)
+            self._run_cloudflare_process([npx_path, "-y", "cloudflared", "tunnel", "--no-autoupdate", "--url", target_url], is_npx=True)
             return
-
-        if cf_path:
-            self._run_cloudflare_process([cf_path, "tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:8080"])
-            return
-
-        possible_paths = [
-            os.path.join(os.getcwd(), "cloudflared.exe"),
-            os.path.join(os.getcwd(), "dist", "cloudflared.exe"),
-            "cloudflared.exe"
-        ]
-        
-        for local_exe in possible_paths:
-            if os.path.exists(local_exe):
-                self._run_cloudflare_process([local_exe, "tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:8080"])
-                return
 
         reply = QMessageBox.question(self, "Araç Eksik", "Cloudflare Tunnel bulunamadı. İndirmek ister misiniz?", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         if reply == QMessageBox.StandardButton.Yes:
+            self.btn_start_cf.setEnabled(False)
             self.btn_start_cf.setText("⏳ İndiriliyor...")
             self.cf_dl = CloudflareDownloader()
-            self.cf_dl.finished.connect(lambda path: self._run_cloudflare_process([path, "tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:8080"]))
+            self.cf_dl.finished.connect(lambda path: (self.btn_start_cf.setEnabled(True), self._run_cloudflare_process([path, "tunnel", "--no-autoupdate", "--url", target_url])))
+            self.cf_dl.error.connect(self._on_download_error)
             self.cf_dl.start()
 
+    def _update_broadcast_qr(self, url: str):
+        self._active_broadcast_url = url
+        try:
+            pix = generate_qr_pixmap(url, pixel_size=152)
+            self.lbl_qr_code.setPixmap(pix)
+            self.lbl_qr_code.setStyleSheet("border: 1px solid #cbd5e1; border-radius: 8px; background: #ffffff; padding: 4px;")
+            self.btn_qr_poster.setEnabled(True)
+        except Exception as e:
+            self.txt_broadcast_log.append(f"QR kod oluşturulamadı: {e}")
 
+    def _export_qr_poster_pdf(self):
+        url = getattr(self, "_active_broadcast_url", "")
+        if not url:
+            QMessageBox.warning(self, "Uyarı", "Aktif bir canlı yayın bağlantısı yok.")
+            return
+        filepath, _ = QFileDialog.getSaveFileName(
+            self, "Canlı Yayın QR Afişi PDF Kaydet",
+            f"{self.tournament.name}_CanliYayin_QR.pdf",
+            "PDF Dosyası (*.pdf)"
+        )
+        if not filepath:
+            return
+        import html as html_lib
+        qr_uri = generate_qr_data_uri(url, box_size=10, border=4)
+        extra_html = (
+            "<div style='text-align:center; margin-top:30px;'>"
+            "<h2 style='border:none; font-size:16pt;'>Canlı Eşlendirme &amp; Sıralama Takibi</h2>"
+            "<p style='font-size:11pt; color:#334155;'>Telefonunuzun kamerasıyla aşağıdaki QR kodu okutarak "
+            "masa numaranızı, rakibinizi ve canlı puan durumunu anında görebilirsiniz.</p>"
+            f"<div style='margin:25px 0;'><img src='{qr_uri}' width='320' height='320'/></div>"
+            f"<p style='font-size:11pt; font-weight:bold; color:#1e3a5f;'>{html_lib.escape(url)}</p>"
+            "</div>"
+        )
+        if export_pdf_report(self.tournament, filepath, report_type="qr_poster", extra_html=extra_html):
+            QMessageBox.information(self, "Başarılı", "QR afişi PDF olarak kaydedildi!")
+        else:
+            QMessageBox.critical(self, "Hata", "QR afişi PDF oluşturulamadı!")
 
     def _on_download_error(self, err):
         self.btn_start_cf.setEnabled(True)
-        self.btn_start_cf.setText("☁️ Cloudflare Tunnel ile Başlat")
-        self.txt_broadcast_log.append(f"İndirme Hatasııı: {err}")
+        self.btn_start_cf.setText("☁️ Cloudflare Tunnel ile Başlat (Önerilen)")
+        self.txt_broadcast_log.append(f"İndirme Hatası: {err}")
         QMessageBox.warning(self, "Hata", f"Araç indirilemedi: {err}")
 
     def _run_cloudflare_process(self, cmd_list, is_npx=False):
         try:
             self.txt_broadcast_log.append(f"Cloudflare komutu çalıştırılıyor: {' '.join(cmd_list)}")
-            
-            # Use shell=True for consistent environment on Windows
-            cmd_str = " ".join(f'"{ c}"' if " " in c else c for c in cmd_list)
-            self.cf_process = subprocess.Popen(
-                cmd_str,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                shell=True,
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
-            )
+
+            if os.name == 'nt':
+                cmd_str = " ".join(f'"{c}"' if " " in c else c for c in cmd_list)
+                self.cf_process = subprocess.Popen(
+                    cmd_str,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    shell=True,
+                    creationflags=subprocess.CREATE_NO_WINDOW
+                )
+            else:
+                self.cf_process = subprocess.Popen(
+                    cmd_list,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    shell=False
+                )
             self.btn_start_ssh.setEnabled(False)
             self.btn_start_cf.setText("🛑 CF Durdur")
             

@@ -2,16 +2,47 @@ name: Build & Release Elite Chess
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
+  test:
+    name: Run FIDE & Security Test Suite
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run Automated Tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python test_suite_all.py
+          python test_tiebreak.py
+
   build-windows:
     name: Build Windows (.exe)
+    needs: [test]
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     steps:
       - name: Checkout Code
@@ -39,6 +70,8 @@ jobs:
 
   build-linux:
     name: Build Linux (.rpm)
+    needs: [test]
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code

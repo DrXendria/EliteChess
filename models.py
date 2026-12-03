@@ -3,6 +3,7 @@ Data models for Swiss Chess Tournament Manager.
 Updated for FIDE C.07 (effective 1 March 2026).
 """
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import Enum, auto
 from typing import Optional
 import uuid
@@ -200,6 +201,10 @@ class Player:
     birth_year: int = 0
     fide_id: str = ""
     team_id: str = ""
+    gender: str = ""  # "M", "F", or ""
+    federation: str = "TUR"
+    k_factor: int = 0  # 0 = auto per FIDE B.02 (40 / 20 / 10)
+    requested_byes: dict[int, str] = field(default_factory=dict)  # {round_num: "H" or "Z"}
     is_active: bool = True
     is_registered: bool = False
     withdrawn_after_round: int = 0  # 0 = not withdrawn; >0 = last round played
@@ -272,6 +277,10 @@ class Tournament:
     tiebreak_order: list[TieBreakType] = field(default_factory=lambda: list(TSF_2025_DEFAULT_TIEBREAKS))
     is_double_round_robin: bool = False
     first_round_color: str = "W"  # "W" (White) or "B" (Black) for Seed 1 in Round 1 per FIDE C.04.3.1.2
+    use_baku_acceleration: bool = False  # FIDE C.04.5 Baku Acceleration for large Swiss events
+    rating_system: str = "FIDE"  # "FIDE" or "UKD"
+    use_javafo: bool = False  # Optional external FIDE-endorsed JaVaFo engine
+    javafo_path: str = ""  # Optional custom path to javafo.jar
 
     def get_player_by_id(self, player_id: str) -> Optional[Player]:
         for p in self.players:
@@ -323,13 +332,15 @@ class Tournament:
         return False
 
     def get_player_colors(self, player_id: str) -> list[str]:
-        """Returns list of colors ('W' or 'B') for each completed round."""
+        """Returns list of colors ('W' or 'B') for completed games ACTUALLY PLAYED over the board.
+        Per FIDE C.04.3.1.6 / C.04.1.f, unplayed games (byes and forfeits) do NOT count in color history.
+        """
         colors = []
-        for rnd in self.rounds:
+        for rnd in sorted(self.rounds, key=lambda r: r.round_number):
             if not rnd.is_completed:
                 continue
             for match in rnd.matches:
-                if match.is_bye:
+                if match.is_bye or not match.result.is_played:
                     continue
                 if match.white_id == player_id:
                     colors.append("W")
@@ -338,13 +349,177 @@ class Tournament:
         return colors
 
     def player_had_bye(self, player_id: str) -> bool:
-        """Returns True if the player already received a pairing-allocated full-point bye."""
+        """Returns True if the player already received a pairing-allocated full-point bye
+        OR an unplayed forfeit win (FIDE C.04.1.c / C.04.3 C2 PAB eligibility).
+        """
         for rnd in self.rounds:
             for match in rnd.matches:
                 if match.white_id == player_id:
-                    if match.result == MatchResult.BYE or (match.black_id == "BYE" and match.result not in (MatchResult.HALF_POINT_BYE, MatchResult.ZERO_POINT_BYE)):
+                    if match.result == MatchResult.BYE or (
+                        match.black_id == "BYE"
+                        and match.result not in (MatchResult.HALF_POINT_BYE, MatchResult.ZERO_POINT_BYE)
+                    ):
+                        return True
+                    if match.result == MatchResult.BLACK_FORFEIT:
+                        return True
+                elif match.black_id == player_id:
+                    if match.result == MatchResult.WHITE_FORFEIT:
                         return True
         return False
+
+    def is_eligible_for_pab(self, player_id: str) -> bool:
+        """FIDE C.04.3 C2: Player cannot receive a Pairing-Allocated Bye if they already
+        received a PAB or an unplayed forfeit win."""
+        return not self.player_had_bye(player_id)
+
+    def get_unplayed_round_count(self, player_id: str) -> int:
+        """Count of unplayed rounds for player (used by FIDE C.04.3 C9)."""
+        return len(self.classify_unplayed_rounds(player_id))
+
+    def get_player_floats(self, player_id: str) -> list[str]:
+        """Returns per-completed-round float history ('D' = downfloat, 'U' = upfloat, '' = none)
+        for FIDE C.04.3 C14-C17 float-repetition checks.
+        """
+        floats = []
+        completed = sorted([r for r in self.rounds if r.is_completed], key=lambda r: r.round_number)
+        for rnd in completed:
+            prev_round = rnd.round_number - 1
+            p_score = self.get_player_score_after_round(player_id, prev_round)
+            float_mark = ""
+            for m in rnd.matches:
+                if m.is_bye or not m.result.is_decided:
+                    continue
+                if m.white_id == player_id:
+                    opp_score = self.get_player_score_after_round(m.black_id, prev_round)
+                    if p_score > opp_score + 1e-6:
+                        float_mark = "D"
+                    elif p_score < opp_score - 1e-6:
+                        float_mark = "U"
+                    break
+                elif m.black_id == player_id:
+                    opp_score = self.get_player_score_after_round(m.white_id, prev_round)
+                    if p_score > opp_score + 1e-6:
+                        float_mark = "D"
+                    elif p_score < opp_score - 1e-6:
+                        float_mark = "U"
+                    break
+            floats.append(float_mark)
+        return floats
+
+    def get_baku_virtual_points(self, player_id: str, next_round: int) -> float:
+        """FIDE C.04.5 Baku Acceleration virtual points for `next_round` (1-based).
+        GA = top 2 * ceil(N / 4) players by initial seeding (even count).
+        R_acc = ceil(num_rounds / 2).
+        Rounds 1..ceil(R_acc/2): GA gets +1.0; remaining rounds up to R_acc: GA gets +0.5.
+        """
+        if not self.use_baku_acceleration or self.tournament_type != TournamentType.SWISS:
+            return 0.0
+        import math
+        r_acc = math.ceil(self.num_rounds / 2)
+        if next_round > r_acc:
+            return 0.0
+        n = len(self.players)
+        if n < 4:
+            return 0.0
+        ga_size = 2 * math.ceil(n / 4)
+        tpn = self.get_player_pairing_number(player_id)
+        if tpn <= 0 or tpn > ga_size:
+            return 0.0
+        first_phase = math.ceil(r_acc / 2)
+        return 1.0 if next_round <= first_phase else 0.5
+
+    def get_team_match_result(self, team_id: str, rnd: Round) -> Optional[tuple[str, float, float]]:
+        """Returns (opponent_team_id_or_BYE, team_game_pts, opp_game_pts) for a completed round."""
+        team = self.get_team_by_id(team_id)
+        if not team:
+            return None
+        pid_set = set(team.player_ids)
+        opp_team_id = None
+        team_gp = 0.0
+        opp_gp = 0.0
+        found = False
+        for m in rnd.matches:
+            if m.white_id in pid_set:
+                found = True
+                if m.black_id == "BYE" or m.is_bye:
+                    opp_team_id = "BYE"
+                    team_gp += m.result.white_score
+                else:
+                    bp = self.get_player_by_id(m.black_id)
+                    if bp and bp.team_id:
+                        opp_team_id = bp.team_id
+                    team_gp += m.result.white_score
+                    opp_gp += m.result.black_score
+            elif m.black_id in pid_set:
+                found = True
+                wp = self.get_player_by_id(m.white_id)
+                if wp and wp.team_id:
+                    opp_team_id = wp.team_id
+                team_gp += m.result.black_score
+                opp_gp += m.result.white_score
+        if not found:
+            return None
+        return (opp_team_id or "", team_gp, opp_gp)
+
+    def get_team_match_points(self, team_id: str) -> float:
+        """FIDE C.04.4 Team Match Points: 2 for win, 1 for draw, 0 for loss (BYE = 2)."""
+        mp = 0.0
+        for rnd in self.rounds:
+            if not rnd.is_completed:
+                continue
+            res = self.get_team_match_result(team_id, rnd)
+            if not res:
+                continue
+            opp_id, t_gp, o_gp = res
+            if opp_id == "BYE":
+                mp += 2.0
+            elif t_gp > o_gp + 1e-6:
+                mp += 2.0
+            elif abs(t_gp - o_gp) <= 1e-6:
+                mp += 1.0
+        return mp
+
+    def get_team_game_points(self, team_id: str) -> float:
+        """Total individual board points scored by a team."""
+        team = self.get_team_by_id(team_id)
+        if not team:
+            return 0.0
+        return sum(self.get_player_score(pid) for pid in team.player_ids)
+
+    def teams_have_played(self, team1_id: str, team2_id: str) -> bool:
+        """Returns True if two teams have already faced each other in any round."""
+        for rnd in self.rounds:
+            res = self.get_team_match_result(team1_id, rnd)
+            if res and res[0] == team2_id:
+                return True
+        return False
+
+    def team_had_bye(self, team_id: str) -> bool:
+        for rnd in self.rounds:
+            res = self.get_team_match_result(team_id, rnd)
+            if res and res[0] == "BYE":
+                return True
+        return False
+
+    def get_team_colors(self, team_id: str) -> list[str]:
+        """Board-1 color history ('W' or 'B') for a team across completed rounds."""
+        team = self.get_team_by_id(team_id)
+        if not team or not team.player_ids:
+            return []
+        pid_set = set(team.player_ids)
+        colors = []
+        for rnd in sorted(self.rounds, key=lambda r: r.round_number):
+            if not rnd.is_completed:
+                continue
+            # Check lowest board number match involving this team
+            team_matches = sorted(
+                [m for m in rnd.matches if not m.is_bye and (m.white_id in pid_set or m.black_id in pid_set)],
+                key=lambda m: m.board
+            )
+            if team_matches:
+                first_m = team_matches[0]
+                colors.append("W" if first_m.white_id in pid_set else "B")
+        return colors
 
     def get_active_players(self) -> list['Player']:
         return [p for p in self.players if p.is_active and p.is_registered]
@@ -537,4 +712,68 @@ def turkish_sort_key(s: str) -> list[int]:
     TR_MAP = {c: i for i, c in enumerate(TR_ALPHABET)}
     s_clean = s.replace("İ", "i").replace("I", "ı").lower()
     return [TR_MAP.get(c, ord(c) + 1000) for c in s_clean]
+
+
+# ─── FIDE B.02 Rating Calculation (2025/2026 Active Rules) ──────────────────
+
+# Official FIDE B.02 Table 8.1b: (max_diff_inclusive, higher_rated_expected_score)
+_FIDE_PD_TABLE = [
+    (3, 0.50), (10, 0.51), (17, 0.52), (25, 0.53), (32, 0.54),
+    (39, 0.55), (46, 0.56), (53, 0.57), (61, 0.58), (68, 0.59),
+    (76, 0.60), (83, 0.61), (91, 0.62), (98, 0.63), (106, 0.64),
+    (113, 0.65), (121, 0.66), (129, 0.67), (137, 0.68), (145, 0.69),
+    (153, 0.70), (162, 0.71), (170, 0.72), (179, 0.73), (188, 0.74),
+    (197, 0.75), (206, 0.76), (215, 0.77), (225, 0.78), (235, 0.79),
+    (245, 0.80), (256, 0.81), (267, 0.82), (278, 0.83), (290, 0.84),
+    (302, 0.85), (315, 0.86), (328, 0.87), (344, 0.88), (357, 0.89),
+    (374, 0.90), (391, 0.91), (411, 0.92), (432, 0.93), (456, 0.94),
+    (484, 0.95), (517, 0.96), (559, 0.97), (619, 0.98), (735, 0.99),
+]
+
+
+def fide_expected_score(player_rating: int, opp_rating: int) -> float:
+    """FIDE B.02 expected score (P_D) with Oct 1, 2025 400-point rule amendment:
+    - If player_rating < 2650: rating difference capped at 400.
+    - If player_rating >= 2650: exact unconstrained rating difference used.
+    """
+    diff = player_rating - opp_rating
+    if player_rating < 2650:
+        diff = max(-400, min(400, diff))
+    abs_diff = abs(diff)
+    if player_rating >= 2650 and abs_diff > 735:
+        p_high = 1.0 / (1.0 + 10.0 ** (-abs_diff / 400.0))
+    else:
+        p_high = 1.00
+        for max_d, prob in _FIDE_PD_TABLE:
+            if abs_diff <= max_d:
+                p_high = prob
+                break
+    return p_high if diff >= 0 else round(1.0 - p_high, 4)
+
+
+def get_fide_k_factor(player: Player, ref_year: Optional[int] = None) -> int:
+    """FIDE B.02 Reg. 8.3.3 K-factor:
+    - Explicit player.k_factor if set (> 0).
+    - K = 10 if rating >= 2400.
+    - K = 40 if junior (until end of year of 18th birthday) and rating < 2300.
+    - K = 20 otherwise.
+    """
+    if getattr(player, "k_factor", 0) in (10, 20, 40):
+        return player.k_factor
+    if player.rating >= 2400:
+        return 10
+    year = ref_year or datetime.now().year
+    if player.birth_year and player.birth_year > 1900:
+        if (year - player.birth_year) <= 18 and player.rating < 2300:
+            return 40
+    return 20
+
+
+def calculate_fide_rating_delta(player: Player, opp_rating: int, score: float, ref_year: Optional[int] = None) -> float:
+    """Calculate single-game FIDE rating change ΔR = K * (S - E)."""
+    if player.rating <= 0 or opp_rating <= 0:
+        return 0.0
+    k = get_fide_k_factor(player, ref_year=ref_year)
+    expected = fide_expected_score(player.rating, opp_rating)
+    return round(k * (score - expected), 1)
 

@@ -24,7 +24,22 @@ class AppTheme(Enum):
 
 
 def detect_system_theme() -> str:
-    """Detect OS theme preference."""
+    """Detect OS theme preference across Windows, Linux (GNOME/KDE/Qt 6.5+), and macOS."""
+    # 1. Qt 6.5+ native cross-platform ColorScheme detection
+    try:
+        from PyQt6.QtGui import QGuiApplication
+        from PyQt6.QtCore import Qt
+        app = QGuiApplication.instance()
+        if app is not None and hasattr(app.styleHints(), "colorScheme"):
+            scheme = app.styleHints().colorScheme()
+            if scheme == Qt.ColorScheme.Dark:
+                return "dark"
+            if scheme == Qt.ColorScheme.Light:
+                return "light"
+    except Exception:
+        pass
+
+    # 2. Windows Registry fallback
     try:
         if sys.platform == 'win32':
             import winreg
@@ -37,6 +52,23 @@ def detect_system_theme() -> str:
             return "light" if value == 1 else "dark"
     except Exception:
         pass
+
+    # 3. Linux desktop environment fallback (GNOME gsettings / GTK_THEME)
+    if sys.platform.startswith("linux"):
+        try:
+            import os, subprocess
+            gtk_theme = os.environ.get("GTK_THEME", "").lower()
+            if "dark" in gtk_theme:
+                return "dark"
+            out = subprocess.run(
+                ["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"],
+                capture_output=True, text=True, timeout=1.5
+            )
+            if out.returncode == 0 and "dark" in out.stdout.lower():
+                return "dark"
+        except Exception:
+            pass
+
     return "light"
 
 

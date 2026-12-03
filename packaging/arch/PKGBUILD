@@ -1,24 +1,24 @@
 # Maintainer: Emir Cica
 pkgname=elite-chess
-pkgver=1.0.0
+pkgver=2.0.0
 pkgrel=1
 pkgdesc="FIDE Compliant Swiss Chess Tournament Manager"
 arch=('x86_64')
-url="https://github.com/DrXendria/Elite-Chess-Manager"
+url="https://github.com/DrXendria/EliteChess"
 license=('GPL3')
 depends=('python' 'python-pyqt6' 'python-openpyxl')
 makedepends=('python-build' 'python-installer' 'python-wheel' 'python-pyinstaller')
-source=("git+https://github.com/DrXendria/Elite-Chess-Manager.git")
+source=("git+https://github.com/DrXendria/EliteChess.git")
 sha256sums=('SKIP')
 
 build() {
-    cd "$srcdir/Elite-Chess-Manager"
+    cd "$srcdir/EliteChess"
     pyinstaller --clean --noconsole --name "elite-chess" \
         --paths . --add-data "resources:resources" main.py
 }
 
 package() {
-    cd "$srcdir/Elite-Chess-Manager"
+    cd "$srcdir/EliteChess"
     install -dm755 "$pkgdir/opt/elite-chess"
     cp -a dist/elite-chess/* "$pkgdir/opt/elite-chess/"
 

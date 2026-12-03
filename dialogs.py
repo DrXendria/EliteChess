@@ -80,6 +80,23 @@ class TournamentDialog(QDialog):
         self.double_rr_check = QCheckBox("Çift Round-Robin")
         form.addRow("", self.double_rr_check)
 
+        self.baku_acc_check = QCheckBox("Hızlandırılmış İsviçre (FIDE C.04.5 Baku Acceleration)")
+        self.baku_acc_check.setToolTip("Kalabalık İsviçre turnuvalarında ilk turlarda üst yarıya sanal puan ekler.")
+        form.addRow("", self.baku_acc_check)
+
+        self.javafo_check = QCheckBox("Harici FIDE JaVaFo Motoru Kullan (Opsiyonel)")
+        self.javafo_check.setToolTip("javafo.jar ve Java kuruluysa resmi FIDE JaVaFo motorunu kullanır; yoksa yerleşik FIDE Dutch motoruna düşer.")
+        form.addRow("", self.javafo_check)
+
+        jf_row = QHBoxLayout()
+        self.javafo_path_edit = QLineEdit()
+        self.javafo_path_edit.setPlaceholderText("Otomatik (~/SCTM_Data/bin/javafo.jar) veya dosya seçin...")
+        jf_row.addWidget(self.javafo_path_edit)
+        btn_jf = QPushButton("Seç...")
+        btn_jf.clicked.connect(self._browse_javafo)
+        jf_row.addWidget(btn_jf)
+        form.addRow("JaVaFo (.jar):", jf_row)
+
         layout.addWidget(info_group)
 
         # Tiebreak settings
@@ -126,6 +143,9 @@ class TournamentDialog(QDialog):
         self.arbiter_edit.setText(self.tournament.arbiter)
         self.rounds_spin.setValue(self.tournament.num_rounds)
         self.double_rr_check.setChecked(self.tournament.is_double_round_robin)
+        self.baku_acc_check.setChecked(getattr(self.tournament, "use_baku_acceleration", False))
+        self.javafo_check.setChecked(getattr(self.tournament, "use_javafo", False))
+        self.javafo_path_edit.setText(getattr(self.tournament, "javafo_path", ""))
         idx_color = self.color_combo.findData(getattr(self.tournament, "first_round_color", "W"))
         if idx_color >= 0:
             self.color_combo.setCurrentIndex(idx_color)
@@ -176,6 +196,11 @@ class TournamentDialog(QDialog):
             item.setData(Qt.ItemDataRole.UserRole, tb)
             self.tb_list.addItem(item)
 
+    def _browse_javafo(self):
+        fp, _ = QFileDialog.getOpenFileName(self, "JaVaFo JAR Seç", "", "Java Archive (*.jar);;All Files (*)")
+        if fp:
+            self.javafo_path_edit.setText(fp)
+
     def _save_and_accept(self):
         self.tournament.name = self.name_edit.text() or "Yeni Turnuva"
         self.tournament.tournament_type = self.type_combo.currentData()
@@ -184,6 +209,9 @@ class TournamentDialog(QDialog):
         self.tournament.arbiter = self.arbiter_edit.text()
         self.tournament.num_rounds = self.rounds_spin.value()
         self.tournament.is_double_round_robin = self.double_rr_check.isChecked()
+        self.tournament.use_baku_acceleration = self.baku_acc_check.isChecked()
+        self.tournament.use_javafo = self.javafo_check.isChecked()
+        self.tournament.javafo_path = self.javafo_path_edit.text().strip()
         self.tournament.first_round_color = self.color_combo.currentData() or "W"
 
         self.tournament.tiebreak_order = []
@@ -255,6 +283,29 @@ class PlayerDialog(QDialog):
         self.fide_edit.setPlaceholderText("FIDE ID")
         form.addRow("FIDE ID:", self.fide_edit)
 
+        self.gender_combo = QComboBox()
+        self.gender_combo.addItem("Belirtilmedi", "")
+        self.gender_combo.addItem("Erkek (M)", "M")
+        self.gender_combo.addItem("Kadın (F)", "F")
+        form.addRow("Cinsiyet:", self.gender_combo)
+
+        self.fed_edit = QLineEdit()
+        self.fed_edit.setMaxLength(3)
+        self.fed_edit.setPlaceholderText("TUR")
+        form.addRow("Federasyon:", self.fed_edit)
+
+        self.k_combo = QComboBox()
+        self.k_combo.addItem("Otomatik (FIDE B.02)", 0)
+        self.k_combo.addItem("K = 40 (Genç / Yeni)", 40)
+        self.k_combo.addItem("K = 20 (Standart)", 20)
+        self.k_combo.addItem("K = 10 (2400+)", 10)
+        form.addRow("K-Faktörü:", self.k_combo)
+
+        self.req_byes_edit = QLineEdit()
+        self.req_byes_edit.setPlaceholderText("Örn: 3:H, 5:Z (H=Yarım, Z=Sıfır puan bye)")
+        self.req_byes_edit.setToolTip("İstek üzerine planlı bye turları. Örnek: '2:H, 4:Z'")
+        form.addRow("Planlı Bye:", self.req_byes_edit)
+
         self.team_combo = QComboBox()
         self.team_combo.addItem("(Takım yok)", "")
         for team in self.teams:
@@ -283,6 +334,17 @@ class PlayerDialog(QDialog):
         self.club_edit.setText(self.player.club)
         self.birth_spin.setValue(self.player.birth_year)
         self.fide_edit.setText(self.player.fide_id)
+        g_idx = self.gender_combo.findData((getattr(self.player, "gender", "") or "").upper())
+        if g_idx >= 0:
+            self.gender_combo.setCurrentIndex(g_idx)
+        self.fed_edit.setText((getattr(self.player, "federation", "TUR") or "TUR").upper())
+        k_idx = self.k_combo.findData(getattr(self.player, "k_factor", 0))
+        if k_idx >= 0:
+            self.k_combo.setCurrentIndex(k_idx)
+        req_byes = getattr(self.player, "requested_byes", None) or {}
+        if req_byes:
+            bye_str = ", ".join(f"{r}:{code}" for r, code in sorted(req_byes.items(), key=lambda x: int(x[0])))
+            self.req_byes_edit.setText(bye_str)
         team_idx = self.team_combo.findData(self.player.team_id)
         if team_idx >= 0:
             self.team_combo.setCurrentIndex(team_idx)
@@ -299,6 +361,33 @@ class PlayerDialog(QDialog):
         self.player.club = self.club_edit.text()
         self.player.birth_year = self.birth_spin.value()
         self.player.fide_id = self.fide_edit.text()
+        self.player.gender = self.gender_combo.currentData() or ""
+        self.player.federation = (self.fed_edit.text().strip().upper() or "TUR")[:3]
+        self.player.k_factor = int(self.k_combo.currentData() or 0)
+        parsed_byes = {}
+        raw_byes = self.req_byes_edit.text().strip()
+        if raw_byes:
+            for token in raw_byes.split(","):
+                part = token.strip()
+                if not part:
+                    continue
+                if ":" in part:
+                    r_s, c_s = part.split(":", 1)
+                    try:
+                        r_num = int(r_s.strip())
+                        c_val = c_s.strip().upper()
+                        if r_num > 0 and c_val in ("H", "Z"):
+                            parsed_byes[r_num] = c_val
+                    except ValueError:
+                        pass
+                else:
+                    try:
+                        r_num = int(part)
+                        if r_num > 0:
+                            parsed_byes[r_num] = "H"
+                    except ValueError:
+                        pass
+        self.player.requested_byes = parsed_byes
         self.player.team_id = self.team_combo.currentData() or ""
         self.accept()
 
@@ -1119,3 +1208,212 @@ class UnpairedPlayersDialog(QDialog):
         btn_layout.addWidget(btn_yes)
         btn_layout.addWidget(btn_no)
         layout.addLayout(btn_layout)
+
+
+class ManualPairingDialog(QDialog):
+    """Arbiter tool to manually swap colors or exchange players across boards in a round,
+    with real-time FIDE C1 rematch validation.
+    """
+
+    def __init__(self, tournament: Tournament, rnd, parent=None):
+        super().__init__(parent)
+        self.tournament = tournament
+        self.rnd = rnd
+        # Work on a shallow copy of Match objects so Cancel leaves round untouched
+        from models import Match
+        self.matches = [
+            Match(board=m.board, white_id=m.white_id, black_id=m.black_id, result=m.result)
+            for m in rnd.matches
+        ]
+        self.setWindowTitle(f"Manuel Eşlendirme Düzenleyici — Tur {rnd.round_number}")
+        self.setMinimumSize(680, 480)
+        self._init_ui()
+        self._refresh_table()
+
+    def _init_ui(self):
+        layout = QVBoxLayout(self)
+
+        info = QLabel(
+            "Bir masada renk değiştirebilir veya iki farklı masadaki oyuncuları takas edebilirsiniz.\n"
+            "FIDE C1 kuralına göre daha önce karşılaşmış oyuncular otomatik olarak kırmızı uyarıyla gösterilir."
+        )
+        info.setWordWrap(True)
+        layout.addWidget(info)
+
+        self.table = QTableWidget()
+        self.table.setColumnCount(4)
+        self.table.setHorizontalHeaderLabels(["Masa", "Beyaz", "Siyah", "FIDE Kontrol"])
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(self.table)
+
+        ctrl_layout = QHBoxLayout()
+        btn_swap_color = QPushButton("Seçili Masada Renk Değiştir")
+        btn_swap_color.clicked.connect(self._swap_selected_color)
+        ctrl_layout.addWidget(btn_swap_color)
+
+        btn_swap_whites = QPushButton("2 Masa Beyazlarını Takas Et")
+        btn_swap_whites.clicked.connect(lambda: self._swap_between_boards("W", "W"))
+        ctrl_layout.addWidget(btn_swap_whites)
+
+        btn_swap_blacks = QPushButton("2 Masa Siyahlarını Takas Et")
+        btn_swap_blacks.clicked.connect(lambda: self._swap_between_boards("B", "B"))
+        ctrl_layout.addWidget(btn_swap_blacks)
+
+        btn_swap_cross = QPushButton("Çapraz Takas (1.Beyaz ↔ 2.Siyah)")
+        btn_swap_cross.clicked.connect(lambda: self._swap_between_boards("W", "B"))
+        ctrl_layout.addWidget(btn_swap_cross)
+        layout.addLayout(ctrl_layout)
+
+        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        btns.accepted.connect(self.accept)
+        btns.rejected.connect(self.reject)
+        layout.addWidget(btns)
+
+    def _have_met_earlier(self, p1_id: str, p2_id: str) -> bool:
+        if not p1_id or not p2_id or p1_id == "BYE" or p2_id == "BYE":
+            return False
+        for r in self.tournament.rounds:
+            if r.round_number >= self.rnd.round_number:
+                continue
+            for m in r.matches:
+                if (m.white_id == p1_id and m.black_id == p2_id) or (m.white_id == p2_id and m.black_id == p1_id):
+                    if m.result.is_played or m.result.is_forfeit:
+                        return True
+        return False
+
+    def _refresh_table(self):
+        self.table.setRowCount(len(self.matches))
+        for row, m in enumerate(self.matches):
+            wp = self.tournament.get_player_by_id(m.white_id)
+            bp = self.tournament.get_player_by_id(m.black_id) if m.black_id != "BYE" else None
+            w_txt = f"{wp.full_name} ({wp.rating})" if wp else m.white_id
+            b_txt = f"{bp.full_name} ({bp.rating})" if bp else "BYE"
+
+            rematch = self._have_met_earlier(m.white_id, m.black_id)
+            status = "⚠️ RÖVANŞ (C1 İhlali!)" if rematch else "✓ Uygun"
+
+            self.table.setItem(row, 0, QTableWidgetItem(str(m.board)))
+            self.table.setItem(row, 1, QTableWidgetItem(w_txt))
+            self.table.setItem(row, 2, QTableWidgetItem(b_txt))
+            st_item = QTableWidgetItem(status)
+            if rematch:
+                st_item.setForeground(Qt.GlobalColor.red)
+            self.table.setItem(row, 3, st_item)
+
+    def _selected_rows(self) -> list[int]:
+        return sorted({idx.row() for idx in self.table.selectionModel().selectedRows()})
+
+    def _swap_selected_color(self):
+        rows = self._selected_rows()
+        if not rows:
+            return
+        for r in rows:
+            m = self.matches[r]
+            if m.black_id != "BYE" and not m.is_bye:
+                m.white_id, m.black_id = m.black_id, m.white_id
+        self._refresh_table()
+
+    def _swap_between_boards(self, side1: str, side2: str):
+        rows = self._selected_rows()
+        if len(rows) != 2:
+            QMessageBox.information(self, "Bilgi", "Takas yapmak için Ctrl/Shift ile tam olarak 2 masa seçin.")
+            return
+        m1, m2 = self.matches[rows[0]], self.matches[rows[1]]
+        if m1.black_id == "BYE" or m2.black_id == "BYE":
+            QMessageBox.warning(self, "Uyarı", "BYE masalarıyla doğrudan takas yapılamaz.")
+            return
+        a = m1.white_id if side1 == "W" else m1.black_id
+        b = m2.white_id if side2 == "W" else m2.black_id
+        if side1 == "W":
+            m1.white_id = b
+        else:
+            m1.black_id = b
+        if side2 == "W":
+            m2.white_id = a
+        else:
+            m2.black_id = a
+        self._refresh_table()
+
+    def get_matches(self):
+        return self.matches
+
+
+class CategoryPrizesDialog(QDialog):
+    """View category standings and prize winners (Women, U10-U18, Rating bands)
+    with optional 'no duplicate prize' rule and one-click PDF export.
+    """
+
+    def __init__(self, tournament: Tournament, parent=None):
+        super().__init__(parent)
+        self.tournament = tournament
+        self.setWindowTitle("Kategori Sıralamaları & Ödül Dağıtımı")
+        self.setMinimumSize(720, 520)
+        self._init_ui()
+        self._refresh()
+
+    def _init_ui(self):
+        layout = QVBoxLayout(self)
+
+        top_row = QHBoxLayout()
+        self.no_dup_check = QCheckBox("Çift Ödül Engelle (Bir sporcu yalnızca en yüksek tek ödülü alabilir)")
+        self.no_dup_check.setChecked(True)
+        self.no_dup_check.stateChanged.connect(self._refresh)
+        top_row.addWidget(self.no_dup_check)
+        top_row.addStretch()
+
+        btn_pdf = QPushButton("Ödül Raporu PDF Kaydet")
+        btn_pdf.clicked.connect(self._export_pdf)
+        top_row.addWidget(btn_pdf)
+        layout.addLayout(top_row)
+
+        self.table = QTableWidget()
+        self.table.setColumnCount(7)
+        self.table.setHorizontalHeaderLabels(["Kategori", "Derece", "Genel #", "Sporcu", "Rating", "D.Yılı", "Puan"])
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(self.table)
+
+        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        btns.rejected.connect(self.reject)
+        layout.addWidget(btns)
+
+    def _refresh(self):
+        from tournament_io import allocate_category_prizes
+        blocks = allocate_category_prizes(
+            self.tournament,
+            no_duplicate_prizes=self.no_dup_check.isChecked(),
+        )
+        rows = []
+        for blk in blocks:
+            cat_name = blk["category"]["name"]
+            for w in blk["winners"]:
+                rows.append((cat_name, w))
+
+        self.table.setRowCount(len(rows))
+        for idx, (cat_name, w) in enumerate(rows):
+            p = w["player"]
+            self.table.setItem(idx, 0, QTableWidgetItem(cat_name))
+            self.table.setItem(idx, 1, QTableWidgetItem(f"{w['cat_rank']}."))
+            self.table.setItem(idx, 2, QTableWidgetItem(str(w["overall_rank"])))
+            self.table.setItem(idx, 3, QTableWidgetItem(p.full_name))
+            self.table.setItem(idx, 4, QTableWidgetItem(str(p.rating or "-")))
+            self.table.setItem(idx, 5, QTableWidgetItem(str(p.birth_year or "-")))
+            self.table.setItem(idx, 6, QTableWidgetItem(f"{w['score']:.1f}"))
+
+    def _export_pdf(self):
+        from tournament_io import export_pdf_report
+        filepath, _ = QFileDialog.getSaveFileName(
+            self, "Ödül Raporu PDF Kaydet",
+            f"{self.tournament.name}_Oduller.pdf",
+            "PDF Dosyası (*.pdf)"
+        )
+        if filepath:
+            if export_pdf_report(self.tournament, filepath, report_type="categories"):
+                QMessageBox.information(self, "Başarılı", "Ödül raporu PDF olarak kaydedildi!")
+            else:
+                QMessageBox.critical(self, "Hata", "PDF oluşturulamadı!")

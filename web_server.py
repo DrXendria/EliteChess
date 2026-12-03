@@ -1,8 +1,10 @@
 import http.server
 import json
+import mimetypes
 import threading
 import os
 import sys
+import urllib.parse
 try:
     from PyQt6.QtCore import pyqtSignal, QObject
 except ImportError:
@@ -14,7 +16,8 @@ except ImportError:
             def connect(self, *a, **k): pass
         return DummySignal()
 
-from tiebreak import calculate_all_standings, _percentage_to_rd
+from models import calculate_fide_rating_delta, get_fide_k_factor
+from tiebreak import calculate_all_standings, _percentage_to_rd, _round_half_up
 
 def resource_path(relative_path):
     """ Get absolute path to resource, works for dev and for PyInstaller """
@@ -41,14 +44,15 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
         if self.server_instance:
             self.server_instance.log_signal.emit(f"İstek geldi: {self.path}")
 
-        path = self.path.split('?')[0].strip('/')
-        
+        raw_path = urllib.parse.unquote(self.path.split('?')[0])
+        path = raw_path.strip('/')
+
         if path in ('', 'index.html', 'index', 'dashboard', 'live'):
             self.serve_embedded_html()
         elif path == 'api/data':
             self.serve_json()
         else:
-            self.serve_file(os.path.join('resources', path), 'text/plain')
+            self.serve_resource_file(path)
 
     def serve_embedded_html(self):
         try:
@@ -131,7 +135,10 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
 <body data-theme="dark">
     <div class="header">
         <h1 id="tournament-name">Yükleniyor...</h1>
-        <button onclick="toggleTheme()" style="background:none; border:1px solid white; color:white; border-radius:50%; width:36px; height:36px; cursor:pointer; display:flex; align-items:center; justify-content:center;">🌓</button>
+        <div style="display:flex; gap:8px; align-items:center;">
+            <button id="lang-btn" onclick="toggleLang()" style="background:none; border:1px solid white; color:white; border-radius:18px; padding:0 10px; height:34px; cursor:pointer; font-weight:700; font-size:0.8rem;">EN</button>
+            <button onclick="toggleTheme()" style="background:none; border:1px solid white; color:white; border-radius:50%; width:36px; height:36px; cursor:pointer; display:flex; align-items:center; justify-content:center;">🌓</button>
+        </div>
     </div>
     <div class="container">
         <div class="tabs">
@@ -141,7 +148,7 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
         <div id="content-standings">
             <div class="card">
                 <table>
-                    <thead><tr><th>#</th><th>Sporcu</th><th style="text-align:center">Puan</th></tr></thead>
+                    <thead><tr><th>#</th><th id="th-player">Sporcu</th><th id="th-score" style="text-align:center">Puan</th></tr></thead>
                     <tbody id="standings-body"></tbody>
                 </table>
             </div>
@@ -150,7 +157,7 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
             <div class="round-nav" id="round-nav"></div>
             <div id="pairings-list"></div>
         </div>
-        <div class="footer">Elite Chess Tournament Manager | Designed & Developed by Emir Cica</div>
+        <div class="footer">Elite Chess Tournament Manager | FIDE Compliant Live Broadcast</div>
     </div>
 
     <div id="playerModal" class="modal">
@@ -163,6 +170,54 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
     <script>
         let tournamentData = null;
         let selectedRound = 0;
+        let currentLang = localStorage.getItem('lang') || 'tr';
+
+        const I18N = {
+            tr: {
+                standings: "Sıralama", pairings: "Eşlendirmeler", player: "Sporcu", score: "Puan",
+                round: "Tur", unpaired: "Eşleşmeyenler", withdrawn: "Çekilen / Ayrılanlar",
+                noPairings: "Bu tur için eşlendirme bulunamadı.", waiting: "Bağlantı Bekleniyor...",
+                rank: "Sıralama", startRtg: "Başlangıç", liveRtg: "Canlı Rating", perf: "Perf. (TPR)",
+                totalPts: "Toplam Puan", matches: "maç", history: "Maç Geçmişi", board: "Masa",
+                opponent: "Rakip", color: "Renk", result: "Sonuç", delta: "Canlı ΔR",
+                unrated: "UKD'siz", whiteShort: "B", blackShort: "S", toggleBtn: "EN"
+            },
+            en: {
+                standings: "Standings", pairings: "Pairings", player: "Player", score: "Pts",
+                round: "Round", unpaired: "Unpaired", withdrawn: "Withdrawn",
+                noPairings: "No pairings found for this round.", waiting: "Waiting for connection...",
+                rank: "Rank", startRtg: "Initial", liveRtg: "Live Rating", perf: "Perf. (TPR)",
+                totalPts: "Total Points", matches: "games", history: "Match History", board: "Board",
+                opponent: "Opponent", color: "Col", result: "Result", delta: "Live ΔR",
+                unrated: "Unrated", whiteShort: "W", blackShort: "B", toggleBtn: "TR"
+            }
+        };
+
+        function t(key) { return (I18N[currentLang] || I18N.tr)[key] || key; }
+
+        function escHtml(val) {
+            return String(val === null || val === undefined ? '' : val)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function toggleLang() {
+            currentLang = currentLang === 'tr' ? 'en' : 'tr';
+            localStorage.setItem('lang', currentLang);
+            applyLangLabels();
+            render();
+        }
+
+        function applyLangLabels() {
+            document.getElementById('lang-btn').innerText = t('toggleBtn');
+            document.getElementById('tab-standings').innerText = t('standings');
+            document.getElementById('tab-pairings').innerText = t('pairings');
+            document.getElementById('th-player').innerText = t('player');
+            document.getElementById('th-score').innerText = t('score');
+        }
 
         function toggleTheme() {
             const theme = document.body.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
@@ -170,6 +225,7 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
             localStorage.setItem('theme', theme);
         }
         if (localStorage.getItem('theme') === 'light') document.body.setAttribute('data-theme', 'light');
+        applyLangLabels();
 
         function switchTab(tab) {
             document.getElementById('tab-standings').className = 'tab' + (tab === 'standings' ? ' active' : '');
@@ -184,32 +240,31 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
                 tournamentData = await res.json();
                 if (selectedRound === 0) selectedRound = tournamentData.current_round;
                 render();
-            } catch(e) { document.getElementById('tournament-name').innerText = "Bağlantı Bekleniyor..."; }
+            } catch(e) { document.getElementById('tournament-name').innerText = t('waiting'); }
         }
 
         function render() {
             if (!tournamentData) return;
             document.getElementById('tournament-name').innerText = tournamentData.name;
-            
+
             document.getElementById('standings-body').innerHTML = tournamentData.standings.map(p => `
-                <tr class="clickable-row" onclick="showPlayer('${p.id}')">
+                <tr class="clickable-row" data-pid="${escHtml(p.id)}">
                     <td class="rank">${p.rank}</td>
                     <td>
-                        <small style="color:var(--accent)">${p.title || ''}</small> <b>${p.name}</b><br>
+                        <small style="color:var(--accent)">${escHtml(p.title || '')}</small> <b>${escHtml(p.name)}</b><br>
                         <small style="color:var(--secondary)">
-                            ${p.rating > 0 ? p.rating : 'UKD\'siz'}
+                            ${p.rating > 0 ? p.rating : escHtml(t('unrated'))}
                             ${(p.delta !== null && p.delta !== undefined) ? `<span style="color:${p.delta >= 0 ? '#16a34a' : '#dc2626'}; font-weight:600; margin-left:4px;">(${p.delta >= 0 ? '+' : ''}${p.delta.toFixed(1)})</span>` : ''}
-                            ${p.club ? ' | ' + p.club : ''}
+                            ${p.club ? ' | ' + escHtml(p.club) : ''}
                         </small>
                     </td>
                     <td class="score">${p.score.toFixed(1)}</td>
                 </tr>
             `).join('');
 
-            // Round Nav - Only show rounds that have data
             let navHtml = "";
             tournamentData.rounds.forEach(r => {
-                navHtml += `<button class="round-btn ${selectedRound===r.round_number?'active':''}" onclick="setRound(${r.round_number})">Tur ${r.round_number}</button>`;
+                navHtml += `<button class="round-btn ${selectedRound===r.round_number?'active':''}" onclick="setRound(${r.round_number})">${escHtml(t('round'))} ${r.round_number}</button>`;
             });
             document.getElementById('round-nav').innerHTML = navHtml;
 
@@ -222,15 +277,15 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
                 if ((hasUnpaired || hasWithdrawn) && selectedRound === tournamentData.current_round) {
                     let items = "";
                     if (hasUnpaired) {
-                        items += `<h3 style="font-size:0.75rem; color:var(--secondary); margin: 0.5rem 0; text-transform:uppercase;">Eşleşmeyenler</h3>`;
+                        items += `<h3 style="font-size:0.75rem; color:var(--secondary); margin: 0.5rem 0; text-transform:uppercase;">${escHtml(t('unpaired'))}</h3>`;
                         items += `<div style="display:flex; flex-wrap:wrap; gap:0.5rem; margin-bottom:1rem">`;
-                        items += tournamentData.unpaired.map(name => `<span class="badge badge-w" style="background:rgba(37, 99, 235, 0.1); color:var(--primary); border-color:var(--primary)">${name}</span>`).join('');
+                        items += tournamentData.unpaired.map(name => `<span class="badge badge-w" style="background:rgba(37, 99, 235, 0.1); color:var(--primary); border-color:var(--primary)">${escHtml(name)}</span>`).join('');
                         items += `</div>`;
                     }
                     if (hasWithdrawn) {
-                        items += `<h3 style="font-size:0.75rem; color:var(--secondary); margin: 0.5rem 0; text-transform:uppercase;">Çekilen / Ayrılanlar</h3>`;
+                        items += `<h3 style="font-size:0.75rem; color:var(--secondary); margin: 0.5rem 0; text-transform:uppercase;">${escHtml(t('withdrawn'))}</h3>`;
                         items += `<div style="display:flex; flex-wrap:wrap; gap:0.5rem">`;
-                        items += tournamentData.withdrawn.map(name => `<span class="badge badge-w" style="opacity:0.6; text-decoration:line-through">${name}</span>`).join('');
+                        items += tournamentData.withdrawn.map(name => `<span class="badge badge-w" style="opacity:0.6; text-decoration:line-through">${escHtml(name)}</span>`).join('');
                         items += `</div>`;
                     }
 
@@ -247,12 +302,12 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
                             ${rnd.matches.map(m => `
                                 <tr>
                                     <td style="width:30px"><small>${m.board}</small></td>
-                                    <td style="width:40%; cursor:pointer; color:var(--primary)" onclick="showPlayer('${m.white_id}')">
-                                        <b>${m.white}</b><br><small style="color:var(--secondary)">${m.white_rating_str || (m.white_rating > 0 ? m.white_rating : "UKD'siz")}</small>
+                                    <td style="width:40%; cursor:pointer; color:var(--primary)" data-pid="${escHtml(m.white_id)}">
+                                        <b>${escHtml(m.white)}</b><br><small style="color:var(--secondary)">${escHtml(m.white_rating > 0 ? m.white_rating : t('unrated'))}</small>
                                     </td>
-                                    <td style="text-align:center; font-weight:bold; width:60px">${m.result}</td>
-                                    <td style="text-align:right; width:40%; cursor:pointer; color:var(--primary)" onclick="${m.black_id !== 'BYE' ? `showPlayer('${m.black_id}')` : ''}">
-                                        <b>${m.black}</b><br><small style="color:var(--secondary)">${m.black_rating_str || (m.black_rating > 0 ? m.black_rating : (m.black_id === 'BYE' ? '—' : "UKD'siz"))}</small>
+                                    <td style="text-align:center; font-weight:bold; width:60px">${escHtml(m.result)}</td>
+                                    <td style="text-align:right; width:40%; ${m.black_id !== 'BYE' ? 'cursor:pointer; color:var(--primary)' : ''}" ${m.black_id !== 'BYE' ? `data-pid="${escHtml(m.black_id)}"` : ''}>
+                                        <b>${escHtml(m.black)}</b><br><small style="color:var(--secondary)">${escHtml(m.black_rating > 0 ? m.black_rating : (m.black_id === 'BYE' ? '—' : t('unrated')))}</small>
                                     </td>
                                 </tr>
                             `).join('')}
@@ -261,11 +316,18 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
                     </div>
                 `;
             } else {
-                document.getElementById('pairings-list').innerHTML = '<div class="card">Bu tur için eşlendirme bulunamadı.</div>';
+                document.getElementById('pairings-list').innerHTML = `<div class="card">${escHtml(t('noPairings'))}</div>`;
             }
         }
 
         function setRound(r) { selectedRound = r; render(); }
+
+        document.addEventListener('click', function(e) {
+            const target = e.target.closest('[data-pid]');
+            if (target && target.getAttribute('data-pid')) {
+                showPlayer(target.getAttribute('data-pid'));
+            }
+        });
 
         function showPlayer(id) {
             const p = tournamentData.standings.find(x => x.id == id);
@@ -275,64 +337,65 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
                 ? `${p.live_rating.toFixed(1)} <span class="badge" style="background:${p.delta >= 0 ? 'rgba(22,163,74,0.15)' : 'rgba(220,38,38,0.15)'}; color:${p.delta >= 0 ? '#16a34a' : '#dc2626'}; margin-left:4px;">${p.delta >= 0 ? '+' : ''}${p.delta.toFixed(1)}</span>`
                 : '<span style="color:var(--secondary)">—</span>';
 
-            const perfDisplay = p.perf 
+            const perfDisplay = p.perf
                 ? `<span style="color:var(--primary); font-weight:800; font-size:1.15rem">${p.perf}</span>`
                 : '<span style="color:var(--secondary)">—</span>';
 
-            const baseRatingDisplay = p.rating > 0 
-                ? `${p.rating}` 
-                : '<span style="color:var(--secondary)">UKD\'siz</span>';
+            const baseRatingDisplay = p.rating > 0
+                ? `${p.rating}`
+                : `<span style="color:var(--secondary)">${escHtml(t('unrated'))}</span>`;
 
             const playedMatchesCount = p.matches.filter(m => m.result !== '-').length;
+            const kLabel = p.k_factor ? `FIDE B.02 (K=${p.k_factor})` : 'FIDE B.02';
 
             const content = `
                 <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:1rem; border-bottom:1px solid var(--border); padding-bottom:0.75rem;">
                     <div>
                         <div style="display:flex; align-items:center; gap:8px;">
-                            ${p.title ? `<span class="badge" style="background:var(--accent); color:#000;">${p.title}</span>` : ''}
-                            <h2 style="margin:0; font-size:1.3rem;">${p.name}</h2>
+                            ${p.title ? `<span class="badge" style="background:var(--accent); color:#000;">${escHtml(p.title)}</span>` : ''}
+                            <h2 style="margin:0; font-size:1.3rem;">${escHtml(p.name)}</h2>
                         </div>
-                        ${p.club ? `<small style="color:var(--secondary);">${p.club}</small>` : ''}
+                        ${p.club ? `<small style="color:var(--secondary);">${escHtml(p.club)}</small>` : ''}
                     </div>
                     <div style="text-align:right;">
-                        <span style="font-size:0.8rem; color:var(--secondary);">Sıralama</span>
+                        <span style="font-size:0.8rem; color:var(--secondary);">${escHtml(t('rank'))}</span>
                         <div style="font-size:1.4rem; font-weight:800; color:var(--primary);">#${p.rank}</div>
                     </div>
                 </div>
 
                 <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(120px, 1fr)); gap:10px; margin-bottom:1.5rem;">
                     <div class="card" style="margin:0; padding:0.75rem; text-align:center; background:rgba(0,0,0,0.02); border:1px solid var(--border);">
-                        <small style="color:var(--secondary); text-transform:uppercase; font-size:0.7rem; font-weight:700;">Başlangıç</small>
+                        <small style="color:var(--secondary); text-transform:uppercase; font-size:0.7rem; font-weight:700;">${escHtml(t('startRtg'))}</small>
                         <div style="font-size:1.1rem; font-weight:700; margin-top:4px;">${baseRatingDisplay}</div>
                         <small style="font-size:0.7rem; color:var(--secondary);">UKD: ${p.ukd || '—'} | ELO: ${p.elo || '—'}</small>
                     </div>
                     <div class="card" style="margin:0; padding:0.75rem; text-align:center; background:rgba(0,0,0,0.02); border:1px solid var(--border);">
-                        <small style="color:var(--secondary); text-transform:uppercase; font-size:0.7rem; font-weight:700;">Canlı Rating</small>
+                        <small style="color:var(--secondary); text-transform:uppercase; font-size:0.7rem; font-weight:700;">${escHtml(t('liveRtg'))}</small>
                         <div style="font-size:1.1rem; font-weight:700; margin-top:4px;">${liveRatingDisplay}</div>
-                        <small style="font-size:0.7rem; color:var(--secondary);">Değişim (K=20)</small>
+                        <small style="font-size:0.7rem; color:var(--secondary);">${escHtml(kLabel)}</small>
                     </div>
                     <div class="card" style="margin:0; padding:0.75rem; text-align:center; background:rgba(0,0,0,0.02); border:1px solid var(--border);">
-                        <small style="color:var(--secondary); text-transform:uppercase; font-size:0.7rem; font-weight:700;">Perf. (TPR)</small>
+                        <small style="color:var(--secondary); text-transform:uppercase; font-size:0.7rem; font-weight:700;">${escHtml(t('perf'))}</small>
                         <div style="margin-top:4px;">${perfDisplay}</div>
                         <small style="font-size:0.7rem; color:var(--secondary);">FIDE C.07</small>
                     </div>
                     <div class="card" style="margin:0; padding:0.75rem; text-align:center; background:rgba(0,0,0,0.02); border:1px solid var(--border);">
-                        <small style="color:var(--secondary); text-transform:uppercase; font-size:0.7rem; font-weight:700;">Toplam Puan</small>
+                        <small style="color:var(--secondary); text-transform:uppercase; font-size:0.7rem; font-weight:700;">${escHtml(t('totalPts'))}</small>
                         <div style="font-size:1.2rem; font-weight:800; color:var(--primary); margin-top:4px;">${p.score.toFixed(1)}</div>
-                        <small style="font-size:0.7rem; color:var(--secondary);">${playedMatchesCount} maç</small>
+                        <small style="font-size:0.7rem; color:var(--secondary);">${playedMatchesCount} ${escHtml(t('matches'))}</small>
                     </div>
                 </div>
 
-                <h3 style="font-size:1rem; margin-bottom:0.75rem;">Maç Geçmişi</h3>
+                <h3 style="font-size:1rem; margin-bottom:0.75rem;">${escHtml(t('history'))}</h3>
                 <table style="font-size:0.85rem">
                     <thead>
                         <tr>
-                            <th style="width:36px;">Tur</th>
-                            <th style="width:45px;">Masa</th>
-                            <th>Rakip</th>
-                            <th style="width:45px; text-align:center;">Renk</th>
-                            <th style="width:55px; text-align:center;">Sonuç</th>
-                            <th style="width:65px; text-align:right;">Canlı ΔR</th>
+                            <th style="width:36px;">${escHtml(t('round'))}</th>
+                            <th style="width:45px;">${escHtml(t('board'))}</th>
+                            <th>${escHtml(t('opponent'))}</th>
+                            <th style="width:45px; text-align:center;">${escHtml(t('color'))}</th>
+                            <th style="width:55px; text-align:center;">${escHtml(t('result'))}</th>
+                            <th style="width:65px; text-align:right;">${escHtml(t('delta'))}</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -346,21 +409,21 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
                             if (m.delta_val > 0) deltaClass = "delta-pos";
                             else if (m.delta_val < 0) deltaClass = "delta-neg";
 
-                            const oppClick = m.opp_id ? `onclick="showPlayer('${m.opp_id}')" class="player-link" style="cursor:pointer;"` : '';
+                            const oppAttr = m.opp_id ? `data-pid="${escHtml(m.opp_id)}" class="player-link" style="cursor:pointer;"` : '';
 
                             return `
                                 <tr>
                                     <td><b>${m.round}</b></td>
                                     <td><small style="color:var(--secondary)">M.${m.board}</small></td>
                                     <td>
-                                        <b ${oppClick}>${m.opponent}</b>
-                                        <br><small style="color:var(--secondary)">(${m.opp_rating_str})</small>
+                                        <b ${oppAttr}>${escHtml(m.opponent)}</b>
+                                        <br><small style="color:var(--secondary)">(${escHtml(m.opp_rating_str)})</small>
                                     </td>
                                     <td style="text-align:center;">
-                                        <span class="badge ${m.color === 'W' ? 'badge-w' : 'badge-b'}">${m.color === 'W' ? 'B' : 'S'}</span>
+                                        <span class="badge ${m.color === 'W' ? 'badge-w' : 'badge-b'}">${m.color === 'W' ? escHtml(t('whiteShort')) : escHtml(t('blackShort'))}</span>
                                     </td>
-                                    <td style="text-align:center; font-size:1.05rem;" class="${resClass}"><b>${m.result}</b></td>
-                                    <td style="text-align:right; font-weight:700;" class="${deltaClass}">${m.delta_r}</td>
+                                    <td style="text-align:center; font-size:1.05rem;" class="${resClass}"><b>${escHtml(m.result)}</b></td>
+                                    <td style="text-align:right; font-weight:700;" class="${deltaClass}">${escHtml(m.delta_r)}</td>
                                 </tr>
                             `;
                         }).join('')}
@@ -380,41 +443,62 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
 </body>
 </html>"""
 
-    def serve_file(self, filepath, content_type):
+    def serve_resource_file(self, rel_path: str):
+        """Safely serve static files strictly confined within the resources/ directory."""
         try:
-            full_path = resource_path(filepath)
-            if not os.path.exists(full_path):
+            # Reject absolute paths, null bytes, or directory traversal attempts
+            if not rel_path or '\x00' in rel_path or rel_path.startswith(('/', '\\')):
+                self.send_error(403)
+                return
+
+            resources_root = os.path.realpath(resource_path('resources'))
+            candidate = os.path.realpath(os.path.join(resources_root, rel_path))
+
+            # Strictly verify containment within resources_root
+            if candidate != resources_root and not candidate.startswith(resources_root + os.sep):
+                self.send_error(403)
+                return
+
+            if not os.path.isfile(candidate):
                 self.send_error(404)
                 return
-            with open(full_path, 'rb') as f:
+
+            content_type, _ = mimetypes.guess_type(candidate)
+            if not content_type:
+                content_type = 'application/octet-stream'
+
+            with open(candidate, 'rb') as f:
                 content = f.read()
             self.send_response(200)
             self.send_header('Content-Type', content_type)
             self.send_header('Content-Length', str(len(content)))
+            self.send_header('X-Content-Type-Options', 'nosniff')
             self.send_header('Connection', 'close')
             self.end_headers()
             self.wfile.write(content)
-        except:
+        except Exception:
             self.send_error(404)
 
     def serve_json(self):
-        tournament = self.server_instance.tournament if self.server_instance else None
-        if not tournament:
+        srv = self.server_instance
+        if not srv or not srv.tournament:
             self.send_error(500)
             return
         try:
-            data = self._prepare_data(tournament)
+            with srv._lock:
+                data = self._prepare_data(srv.tournament)
             content = json.dumps(data, ensure_ascii=False).encode('utf-8')
             self.send_response(200)
-            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
             self.send_header('Content-Length', str(len(content)))
             self.send_header('Access-Control-Allow-Origin', '*')
+            self.send_header('X-Content-Type-Options', 'nosniff')
             self.send_header('Connection', 'close')
             self.end_headers()
             self.wfile.write(content)
         except Exception as e:
-            if self.server_instance:
-                self.server_instance.log_signal.emit(f"JSON Hatası: {e}")
+            if srv:
+                srv.log_signal.emit(f"JSON Hatası: {e}")
             self.send_error(500)
 
     def _prepare_data(self, t):
@@ -466,10 +550,7 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
                             rated_score += raw_score
 
                             if p.rating > 0:
-                                diff = max(-400, min(400, opp.rating - p.rating))
-                                we = 1.0 / (1.0 + 10.0 ** (diff / 400.0))
-                                k = 20.0
-                                match_delta = round(k * (raw_score - we), 1)
+                                match_delta = calculate_fide_rating_delta(p, opp.rating, raw_score)
                                 total_delta += match_delta
                                 delta_r_str = f"{'+' if match_delta > 0 else ''}{match_delta:.1f}"
 
@@ -487,13 +568,13 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
                         "delta_val": match_delta
                     })
 
-            # Calculate TPR (FIDE Art. 10.2)
+            # Calculate TPR (FIDE C.07 Art. 10.2) with official half-up rounding
             perf_rating = None
             if rated_opp_ratings:
                 aro = sum(rated_opp_ratings) / len(rated_opp_ratings)
                 score_pct = rated_score / len(rated_opp_ratings)
                 dp = _percentage_to_rd(score_pct)
-                perf_rating = int(round(aro + dp))
+                perf_rating = int(_round_half_up(aro + dp))
 
             live_rating = round(p.rating + total_delta, 1) if p.rating > 0 else None
 
@@ -509,6 +590,7 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
                 "score": s["score"],
                 "perf": perf_rating,
                 "live_rating": live_rating,
+                "k_factor": get_fide_k_factor(p) if p.rating > 0 else None,
                 "delta": round(total_delta, 1) if p.rating > 0 else None,
                 "matches": player_matches,
                 "tiebreaks": {tb.value: s["tiebreaks"].get(tb, 0.0) for tb in t.tiebreak_order}
@@ -560,6 +642,7 @@ class LiveServerThread(threading.Thread):
         self.tournament = tournament
         self.port = port
         self.httpd = None
+        self._lock = threading.RLock()
         self.signaler = self.Signaler()
         self.log_signal = self.signaler.log_signal
 
@@ -574,7 +657,8 @@ class LiveServerThread(threading.Thread):
             self.log_signal.emit(f"Sunucu hatası: {e}")
 
     def update_tournament(self, new_tournament):
-        self.tournament = new_tournament
+        with self._lock:
+            self.tournament = new_tournament
 
     def stop(self):
         if self.httpd:
