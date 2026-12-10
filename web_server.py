@@ -486,7 +486,7 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
                 totalPts: "Toplam Puan", matches: "maç", history: "Maç Geçmişi", board: "Masa",
                 white: "Beyaz", black: "Siyah", opponent: "Rakip", color: "Renk", result: "Sonuç",
                 delta: "Canlı ΔR", unrated: "UKD'siz", whiteShort: "B", blackShort: "S",
-                whiteWord: "Beyaz", blackWord: "Siyah", activeMatch: "Güncel Masan",
+                whiteWord: "Beyaz", blackWord: "Siyah", activeMatch: "Güncel Masa",
                 tiebreaks: "Eşitlik Bozma", toggleBtn: "EN"
             },
             en: {
