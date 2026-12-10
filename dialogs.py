@@ -760,7 +760,12 @@ class PlayerListImportDialog(QDialog):
             entry = {}
             for i, val in enumerate(row):
                 if i < len(headers):
-                    entry[headers[i]] = str(val).strip() if val is not None else ""
+                    if val is None:
+                        entry[headers[i]] = ""
+                    elif isinstance(val, float) and val.is_integer():
+                        entry[headers[i]] = str(int(val))
+                    else:
+                        entry[headers[i]] = str(val).strip()
             data.append(entry)
         wb.close()
         return data
@@ -823,6 +828,33 @@ class PlayerListImportDialog(QDialog):
                 mapping[key] = col
         return mapping
 
+    @staticmethod
+    def _parse_int_field(raw) -> int:
+        """Safely parse integer ratings/years from Excel/CSV/NAT strings.
+        Handles floats like '1500.0' or '1500,0' -> 1500, AND thousands separators like '1.500' -> 1500.
+        """
+        if raw is None:
+            return 0
+        if isinstance(raw, (int, float)):
+            return int(round(raw))
+        s = str(raw).strip()
+        if not s:
+            return 0
+        # Check for decimal point with 1 or 2 digits (e.g. '1500.0', '1500.00', '1500,0')
+        import re
+        m_dec = re.fullmatch(r'(\d+)[.,](\d{1,2})', s)
+        if m_dec:
+            return int(m_dec.group(1))
+        # Otherwise treat '.' / ',' as thousands separator (e.g. '1.500', '2,100')
+        cleaned = s.replace(".", "").replace(",", "").strip()
+        try:
+            return int(cleaned)
+        except (ValueError, TypeError):
+            try:
+                return int(round(float(s.replace(",", "."))))
+            except (ValueError, TypeError):
+                return 0
+
     def _parse_players(self) -> list[Player]:
         """Parse raw data into Player objects using current mapping."""
         mapping = self._get_mapping()
@@ -836,29 +868,12 @@ class PlayerListImportDialog(QDialog):
             if not name and not surname:
                 continue
 
-            rating = 0
-            raw_rating = row.get(mapping.get("rating", ""), "")
-            try:
-                rating = int(str(raw_rating).strip().replace(".", "").replace(",", ""))
-            except (ValueError, TypeError):
-                pass
-                
-            ukd = 0
-            raw_ukd = row.get(mapping.get("ukd", ""), "")
-            try:
-                ukd = int(str(raw_ukd).strip().replace(".", "").replace(",", ""))
-            except (ValueError, TypeError):
-                pass
-                
-            elo = 0
-            raw_elo = row.get(mapping.get("elo", ""), "")
-            try:
-                elo = int(str(raw_elo).strip().replace(".", "").replace(",", ""))
-            except (ValueError, TypeError):
-                pass
+            rating = self._parse_int_field(row.get(mapping.get("rating", ""), ""))
+            ukd = self._parse_int_field(row.get(mapping.get("ukd", ""), ""))
+            elo = self._parse_int_field(row.get(mapping.get("elo", ""), ""))
 
             if rating == 0:
-                rating = elo or ukd
+                rating = max(elo, ukd) if (elo or ukd) else 0
 
             title_str = row.get(mapping.get("title", ""), "").strip().upper()
             title = Title.NONE
@@ -868,14 +883,12 @@ class PlayerListImportDialog(QDialog):
                     break
 
             club = row.get(mapping.get("club", ""), "").strip()
-            fide_id = row.get(mapping.get("fide_id", ""), "").strip()
+            raw_fide = row.get(mapping.get("fide_id", ""), "").strip()
+            if raw_fide.endswith(".0") and raw_fide[:-2].isdigit():
+                raw_fide = raw_fide[:-2]
+            fide_id = raw_fide
 
-            birth_year = 0
-            raw_by = row.get(mapping.get("birth_year", ""), "")
-            try:
-                birth_year = int(str(raw_by).strip())
-            except (ValueError, TypeError):
-                pass
+            birth_year = self._parse_int_field(row.get(mapping.get("birth_year", ""), ""))
 
             player = Player(
                 name=name, surname=surname, rating=rating,

@@ -71,6 +71,17 @@ class TestPlayerImport(unittest.TestCase):
         self.assertEqual(mapping.get("club"), "Kulüp")
         self.assertIsNone(mapping.get("fide_id"), "FIDE ID must NOT map to 'No' column!")
 
+    def test_excel_float_rating_parsing(self):
+        """Ensure Excel floats like 1500.0 or '1500.0' parse as 1500 (NOT 15000)."""
+        parse = PlayerListImportDialog._parse_int_field
+        self.assertEqual(parse(1500.0), 1500)
+        self.assertEqual(parse("1500.0"), 1500)
+        self.assertEqual(parse("1500,0"), 1500)
+        self.assertEqual(parse("1500.00"), 1500)
+        self.assertEqual(parse("1.500"), 1500)
+        self.assertEqual(parse("2012.0"), 2012)
+        self.assertEqual(parse(""), 0)
+
 
 class TestLivePerformanceAndWebServer(unittest.TestCase):
     def setUp(self):
