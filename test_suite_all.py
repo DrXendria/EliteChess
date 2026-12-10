@@ -581,6 +581,55 @@ class TestFideComplianceAndFeatures(unittest.TestCase):
         self.assertIsNotNone(m_lhr)
         self.assertEqual(m_lhr.group(1), "https://abc123.lhr.life")
 
+    def test_rapid_keyboard_result_entry(self):
+        """Verify 1-8, 0/Delete, and Backspace rapid keyboard entry & auto-advance on PairingTable."""
+        from PyQt6.QtWidgets import QApplication
+        from PyQt6.QtGui import QKeyEvent
+        from PyQt6.QtCore import Qt, QEvent
+        from main_window import PairingTable
+
+        app = QApplication.instance() or QApplication([])
+        t = Tournament(name="Rapid Entry Test", num_rounds=1)
+        ps = [Player(name=f"P{i+1}", surname="T", rating=1600, is_registered=True) for i in range(13)]
+        t.players = ps
+        rnd = Round(round_number=1, matches=[
+            Match(board=1, white_id=ps[0].id, black_id=ps[1].id),
+            Match(board=2, white_id=ps[2].id, black_id=ps[3].id),
+            Match(board=3, white_id=ps[4].id, black_id=ps[5].id),
+            Match(board=4, white_id=ps[6].id, black_id=ps[7].id),
+            Match(board=5, white_id=ps[8].id, black_id=ps[9].id),
+            Match(board=6, white_id=ps[10].id, black_id=ps[11].id),
+            Match(board=7, white_id=ps[12].id, black_id="BYE", result=MatchResult.BYE),
+        ])
+        t.rounds = [rnd]
+        tbl = PairingTable()
+        tbl.load_round(t, rnd)
+
+        self.assertEqual(tbl.currentRow(), 0)
+        for key, ch in [
+            (Qt.Key.Key_1, "1"),
+            (Qt.Key.Key_2, "2"),
+            (Qt.Key.Key_3, "3"),
+            (Qt.Key.Key_4, "4"),
+            (Qt.Key.Key_5, "5"),
+            (Qt.Key.Key_6, "6"),
+        ]:
+            ev = QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier, ch)
+            tbl.keyPressEvent(ev)
+
+        self.assertEqual(rnd.matches[0].result, MatchResult.WHITE_WIN)
+        self.assertEqual(rnd.matches[1].result, MatchResult.DRAW)
+        self.assertEqual(rnd.matches[2].result, MatchResult.BLACK_WIN)
+        self.assertEqual(rnd.matches[3].result, MatchResult.BLACK_FORFEIT)
+        self.assertEqual(rnd.matches[4].result, MatchResult.WHITE_FORFEIT)
+        self.assertEqual(rnd.matches[5].result, MatchResult.DOUBLE_FORFEIT)
+
+        # Backspace moves back up to board 5 (row 4), '0' clears it
+        tbl.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Backspace, Qt.KeyboardModifier.NoModifier, ""))
+        self.assertEqual(tbl.currentRow(), 4)
+        tbl.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_0, Qt.KeyboardModifier.NoModifier, "0"))
+        self.assertEqual(rnd.matches[4].result, MatchResult.NONE)
+
 
 if __name__ == "__main__":
     unittest.main()

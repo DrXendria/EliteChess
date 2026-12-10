@@ -764,9 +764,8 @@ class PairingTable(QTableWidget):
                 
 
                 # Result Combo
-
                 combo = QComboBox()
-
+                combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
                 combo.p_id = p.id
 
                 combo.addItem("— (0 Puan)", MatchResult.ZERO_POINT_BYE)
@@ -802,8 +801,13 @@ class PairingTable(QTableWidget):
         self.horizontalHeader().setSectionResizeMode(8, QHeaderView.ResizeMode.Stretch)
 
         for i in [0, 1, 3, 4, 5, 6, 7, 9]:
-
             self.horizontalHeader().setSectionResizeMode(i, QHeaderView.ResizeMode.ResizeToContents)
+
+        # Auto-select first playable match row so arbiter can start typing 1-8 immediately
+        first_row = self._find_next_match_row(-1)
+        if first_row >= 0:
+            self.setCurrentCell(first_row, 0)
+            self.selectRow(first_row)
 
 
 
@@ -895,75 +899,92 @@ class PairingTable(QTableWidget):
 
 
 
+    def _find_next_match_row(self, after_row: int) -> int:
+        """Return next row index strictly after `after_row` that has a match result combo."""
+        max_match_rows = len(self._round.matches) if self._round else self.rowCount()
+        for r in range(after_row + 1, min(max_match_rows, self.rowCount())):
+            if self.cellWidget(r, 5) is not None:
+                return r
+        return -1
+
+    def _find_prev_match_row(self, before_row: int) -> int:
+        """Return previous row index strictly before `before_row` that has a match result combo."""
+        max_match_rows = len(self._round.matches) if self._round else self.rowCount()
+        start = min(before_row - 1, max_match_rows - 1)
+        for r in range(start, -1, -1):
+            if self.cellWidget(r, 5) is not None:
+                return r
+        return -1
+
+    def _select_and_focus_row(self, row: int):
+        if 0 <= row < self.rowCount():
+            self.setCurrentCell(row, 0)
+            self.selectRow(row)
+            it = self.item(row, 0)
+            if it:
+                self.scrollToItem(it, QAbstractItemView.ScrollHint.EnsureVisible)
+
     def keyPressEvent(self, event):
+        key = event.key()
+        text = event.text().strip()
+
+        # Map both top-row and Numpad keys
+        result_map = {
+            Qt.Key.Key_1: MatchResult.WHITE_WIN,       # 1 - 0
+            Qt.Key.Key_2: MatchResult.DRAW,            # ½ - ½
+            Qt.Key.Key_3: MatchResult.BLACK_WIN,       # 0 - 1
+            Qt.Key.Key_4: MatchResult.BLACK_FORFEIT,   # 1 - 0 (f)
+            Qt.Key.Key_5: MatchResult.WHITE_FORFEIT,   # 0 - 1 (f)
+            Qt.Key.Key_6: MatchResult.DOUBLE_FORFEIT,  # 0 - 0 (f)
+            Qt.Key.Key_7: MatchResult.HALF_POINT_BYE,  # ½ bye
+            Qt.Key.Key_8: MatchResult.ZERO_POINT_BYE,  # 0 bye
+        }
+        text_map = {
+            "1": MatchResult.WHITE_WIN,
+            "2": MatchResult.DRAW,
+            "3": MatchResult.BLACK_WIN,
+            "4": MatchResult.BLACK_FORFEIT,
+            "5": MatchResult.WHITE_FORFEIT,
+            "6": MatchResult.DOUBLE_FORFEIT,
+            "7": MatchResult.HALF_POINT_BYE,
+            "8": MatchResult.ZERO_POINT_BYE,
+        }
 
         row = self.currentRow()
+        if row < 0:
+            row = self._find_next_match_row(-1)
+            if row >= 0:
+                self._select_and_focus_row(row)
 
         if row >= 0:
-
-            text = event.text().strip()
-
-            combo = self.cellWidget(row, 5)
-
-            
-
-            # If the row has no combo (e.g. BYE), but we press a valid number, skip to next row
-
-            if not combo and text in ("1", "2", "3", "4", "5", "6"):
-
-                next_row = row + 1
-
-                if next_row < self.rowCount():
-
-                    self.setCurrentCell(next_row, self.currentColumn())
-
+            # Backspace: step back to previous match row for instant typo correction
+            if key == Qt.Key.Key_Backspace:
+                prev_row = self._find_prev_match_row(row)
+                if prev_row >= 0:
+                    self._select_and_focus_row(prev_row)
                 return
 
-                
-
-            if combo:
-
-                moved = False
-
-                result_map = {
-
-                    "1": MatchResult.WHITE_WIN,
-
-                    "2": MatchResult.DRAW,
-
-                    "3": MatchResult.BLACK_WIN,
-
-                    "4": MatchResult.BLACK_FORFEIT, # White win by forfeit
-
-                    "5": MatchResult.WHITE_FORFEIT, # Black win by forfeit
-
-                    "6": MatchResult.DOUBLE_FORFEIT,
-
-                }
-
-                
-
-                if text in result_map:
-
-                    idx = combo.findData(result_map[text])
-
+            # 0 or Delete: clear result on current row (stays on row so you can type right key)
+            if key in (Qt.Key.Key_0, Qt.Key.Key_Delete) or text == "0":
+                combo = self.cellWidget(row, 5)
+                if combo:
+                    idx = combo.findData(MatchResult.NONE)
                     if idx >= 0:
-
                         combo.setCurrentIndex(idx)
+                return
 
-                        moved = True
-
-                
-
-                if moved:
-
-                    next_row = row + 1
-
-                    if next_row < self.rowCount():
-
-                        self.setCurrentCell(next_row, self.currentColumn())
-
-                    return
+            target_res = result_map.get(key) or text_map.get(text)
+            if target_res is not None:
+                combo = self.cellWidget(row, 5)
+                if combo:
+                    idx = combo.findData(target_res)
+                    if idx >= 0:
+                        combo.setCurrentIndex(idx)
+                # Always advance smoothly to next playable match row (skipping BYEs)
+                next_row = self._find_next_match_row(row)
+                if next_row >= 0:
+                    self._select_and_focus_row(next_row)
+                return
 
         super().keyPressEvent(event)
 
@@ -1941,14 +1962,19 @@ class MainWindow(QMainWindow):
 
 
         # Pairing table
-
         self.pairing_table = PairingTable()
-
         self.pairing_table.result_changed.connect(self._on_result_changed)
-
         self.pairing_table.cellDoubleClicked.connect(self._on_pairing_double_click)
-
         layout.addWidget(self.pairing_table)
+
+        # Quick keyboard entry legend
+        shortcut_lbl = QLabel(
+            "⌨️ Hızlı Sonuç Girişi:  [1] 1-0   •   [2] ½-½   •   [3] 0-1   •   [4] 1-0(f)   •   "
+            "[5] 0-1(f)   •   [6] 0-0(f)   •   [7] ½ Bye   •   [8] 0 Bye   •   [0/Del] Temizle   •   [Backspace] Önceki Masa"
+        )
+        shortcut_lbl.setWordWrap(True)
+        shortcut_lbl.setStyleSheet("font-size: 11px; color: #94a3b8; padding: 2px 4px;")
+        layout.addWidget(shortcut_lbl)
 
 
 
