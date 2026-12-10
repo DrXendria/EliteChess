@@ -632,6 +632,43 @@ class TestFideComplianceAndFeatures(unittest.TestCase):
         tbl.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_0, Qt.KeyboardModifier.NoModifier, "0"))
         self.assertEqual(rnd.matches[4].result, MatchResult.NONE)
 
+    def test_bye_dummy_cap_mid_tournament(self):
+        """FIDE Art.16.4.2: mid-tournament BYE dummy must be capped at 0.5 * completed_rounds,
+        not 0.5 * num_rounds (so a 2/2 BYE player cannot get a 2.0-pt dummy after Round 2)."""
+        from tiebreak import calculate_all_standings
+        t = Tournament(name="BYE Cap Test", num_rounds=6)
+        ps = [Player(id=f"p{i}", name=f"P{i}", surname="T", rating=1800 - i * 10, is_registered=True) for i in range(1, 6)]
+        t.players = ps
+        # Round 1: p1 beats p2, p3 beats p4, p5 gets BYE
+        r1 = Round(round_number=1, is_completed=True, matches=[
+            Match(board=1, white_id="p1", black_id="p2", result=MatchResult.WHITE_WIN),
+            Match(board=2, white_id="p3", black_id="p4", result=MatchResult.WHITE_WIN),
+            Match(board=3, white_id="p5", black_id="BYE", result=MatchResult.BYE),
+        ])
+        t.rounds = [r1]
+        t.current_round = 1
+        st1 = {e["player"].id: e for e in calculate_all_standings(t)}
+        # After Round 1: completed_rounds=1 -> BYE dummy capped at 0.5 (not 1.0!)
+        self.assertAlmostEqual(st1["p5"]["tiebreaks"][TieBreakType.BUCHHOLZ], 0.5)
+        self.assertAlmostEqual(st1["p5"]["tiebreaks"][TieBreakType.SONNEBORN_BERGER], 0.5)
+
+        # Round 2: p1 beats p3 (with Black), p5 beats p4 (p4 now has 0.0), p2 beats BYE (p2 now has 1.0)
+        r2 = Round(round_number=2, is_completed=True, matches=[
+            Match(board=1, white_id="p3", black_id="p1", result=MatchResult.BLACK_WIN),
+            Match(board=2, white_id="p5", black_id="p4", result=MatchResult.WHITE_WIN),
+            Match(board=3, white_id="p2", black_id="BYE", result=MatchResult.BYE),
+        ])
+        t.rounds.append(r2)
+        t.current_round = 2
+        st2 = calculate_all_standings(t)
+        by_id = {e["player"].id: e for e in st2}
+        # p1 (2.0): beat p2 (1.0) and p3 (1.0) -> BH=2.0, BH-C1=1.0
+        # p5 (2.0): BYE dummy capped at 0.5*2=1.0 (not 2.0!) + p4 (0.0) -> BH=1.0, BH-C1=1.0
+        self.assertAlmostEqual(by_id["p1"]["tiebreaks"][TieBreakType.BUCHHOLZ], 2.0)
+        self.assertAlmostEqual(by_id["p5"]["tiebreaks"][TieBreakType.BUCHHOLZ], 1.0)
+        self.assertEqual(st2[0]["player"].id, "p1")
+
+
 
 if __name__ == "__main__":
     unittest.main()

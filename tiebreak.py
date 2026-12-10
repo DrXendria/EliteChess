@@ -189,6 +189,7 @@ def _get_opponent_scores_art16(tournament: Tournament, player_id: str) -> list[d
     Returns list of dicts: {score, is_dummy, is_vur, round_number}.
     """
     round_info = tournament.get_player_round_info(player_id)
+    completed_rounds = len(round_info)
     unplayed = dict(tournament.classify_unplayed_rounds(player_id))
     player_score = tournament.get_player_score(player_id)
     entries = []
@@ -206,7 +207,9 @@ def _get_opponent_scores_art16(tournament: Tournament, player_id: str) -> list[d
                     adj = tournament.get_adjusted_score(opp_id)
                     dummy = min(dummy, adj)
             else:
-                dummy = min(dummy, 0.5 * tournament.num_rounds)
+                # Art.16.4.2: cap dummy at 50% of completed rounds so far
+                # (equals 0.5 * num_rounds at tournament completion, preventing mid-tournament inflation)
+                dummy = min(dummy, 0.5 * completed_rounds)
 
             is_vur = cat in (UnplayedCategory.REQUESTED_BYE_ACTIVE,
                              UnplayedCategory.REQUESTED_BYE_TERMINAL,
@@ -328,8 +331,13 @@ def _fore_buchholz(t: Tournament, pid: str) -> float:
     seen_rounds = set()
     player_fore_score = fore_adjusted_score(pid)
     unplayed = dict(t.classify_unplayed_rounds(pid))
+    p_round_info = t.get_player_round_info(pid)
+    fb_rounds = len(p_round_info)
+    if final_rnd_num not in {e["round_number"] for e in p_round_info}:
+        if any(r.round_number == final_rnd_num for r in t.rounds):
+            fb_rounds += 1
 
-    for entry in t.get_player_round_info(pid):
+    for entry in p_round_info:
         rn = entry["round_number"]
         seen_rounds.add(rn)
         if rn in unplayed:
@@ -340,7 +348,7 @@ def _fore_buchholz(t: Tournament, pid: str) -> float:
                 if opp_id:
                     dummy = min(dummy, fore_adjusted_score(opp_id))
             else:
-                dummy = min(dummy, 0.5 * t.num_rounds)
+                dummy = min(dummy, 0.5 * fb_rounds)
             fb += dummy
         elif entry["opponent_id"]:
             fb += fore_adjusted_score(entry["opponent_id"])
@@ -357,7 +365,7 @@ def _fore_buchholz(t: Tournament, pid: str) -> float:
                     fb += fore_adjusted_score(m.white_id)
                     break
                 elif m.white_id == pid and m.black_id == "BYE":
-                    fb += min(player_fore_score, 0.5 * t.num_rounds)
+                    fb += min(player_fore_score, 0.5 * fb_rounds)
                     break
 
     return fb
@@ -415,6 +423,7 @@ def _sonneborn_berger(t: Tournament, pid: str) -> float:
     unplayed = dict(t.classify_unplayed_rounds(pid))
     player_score = t.get_player_score(pid)
     round_info = t.get_player_round_info(pid)
+    completed_rounds = len(round_info)
 
     for entry in round_info:
         rnd_num = entry["round_number"]
@@ -427,7 +436,7 @@ def _sonneborn_berger(t: Tournament, pid: str) -> float:
             if opp_id:
                 dummy = min(dummy, t.get_adjusted_score(opp_id))
         else:
-            dummy = min(dummy, 0.5 * t.num_rounds)
+            dummy = min(dummy, 0.5 * completed_rounds)
         sb += dummy * entry["points_scored"]
 
     return sb
@@ -444,6 +453,7 @@ def _sonneborn_berger_cut1(t: Tournament, pid: str) -> float:
     unplayed = dict(t.classify_unplayed_rounds(pid))
     player_score = t.get_player_score(pid)
     round_info = t.get_player_round_info(pid)
+    completed_rounds = len(round_info)
     for entry in round_info:
         rnd_num = entry["round_number"]
         if rnd_num not in unplayed:
@@ -455,7 +465,7 @@ def _sonneborn_berger_cut1(t: Tournament, pid: str) -> float:
             if opp_id:
                 dummy = min(dummy, t.get_adjusted_score(opp_id))
         else:
-            dummy = min(dummy, 0.5 * t.num_rounds)
+            dummy = min(dummy, 0.5 * completed_rounds)
         is_vur = cat in (UnplayedCategory.REQUESTED_BYE_ACTIVE,
                          UnplayedCategory.REQUESTED_BYE_TERMINAL,
                          UnplayedCategory.FORFEIT_LOSS)
