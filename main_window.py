@@ -3059,20 +3059,21 @@ class MainWindow(QMainWindow):
 
 
     def _save_tournament(self):
-
-        if not self.current_filepath:
-
-            self._save_tournament_as()
-
+        saved_db = False
+        try:
+            save_tournament_to_db(self.tournament)
+            saved_db = True
+        except Exception as e:
+            QMessageBox.critical(self, "Hata", f"Veritabanına kaydetme başarısız:\n{e}")
             return
 
-        if save_tournament(self.tournament, self.current_filepath):
-
-            self.status_bar.showMessage("Kaydedildi!", 3000)
-
-        else:
-
-            QMessageBox.critical(self, "Hata", "Kaydetme başarısız!")
+        if self.current_filepath:
+            if save_tournament(self.tournament, self.current_filepath):
+                self.status_bar.showMessage(f"Kaydedildi: {os.path.basename(self.current_filepath)}", 3000)
+            else:
+                QMessageBox.critical(self, "Hata", "Dosyaya kaydetme başarısız!")
+        elif saved_db:
+            self.status_bar.showMessage("Turnuva güncel haliyle kaydedildi!", 3000)
 
 
 
