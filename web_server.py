@@ -51,6 +51,8 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
             self.serve_embedded_html()
         elif path == 'api/data':
             self.serve_json()
+        elif path == 'favicon.ico':
+            self.serve_resource_file('logo.png')
         else:
             self.serve_resource_file(path)
 
@@ -83,6 +85,8 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Elite Chess Canlı Turnuva Takibi</title>
+    <link rel="icon" href="/logo.png">
+    <link rel="apple-touch-icon" href="/logo.png">
     <style>
         :root {
             color-scheme: light;
@@ -158,10 +162,13 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
         }
         .brand-wrap { display: flex; align-items: center; gap: 0.65rem; min-width: 0; }
         .brand-icon {
-            width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0;
+            width: 36px; height: 36px; border-radius: 10px; flex-shrink: 0;
             display: flex; align-items: center; justify-content: center;
             background: var(--accent-soft); border: 1px solid var(--accent-border);
-            font-size: 1.15rem;
+            overflow: hidden; padding: 2px;
+        }
+        .brand-icon img {
+            width: 100%; height: 100%; object-fit: cover; border-radius: 8px; display: block;
         }
         .header h1 {
             margin: 0; font-size: clamp(0.98rem, 2.6vw, 1.28rem); font-weight: 700;
@@ -383,7 +390,7 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
     <header class="header">
         <div class="header-inner">
             <div class="brand-wrap">
-                <div class="brand-icon">♟️</div>
+                <div class="brand-icon"><img src="/logo.png" alt="Elite Chess"></div>
                 <h1 id="tournament-name">Yükleniyor...</h1>
             </div>
             <div class="header-actions">
@@ -941,15 +948,23 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
                 self.send_error(404)
                 return
 
+            with open(candidate, 'rb') as f:
+                content = f.read()
+
             content_type, _ = mimetypes.guess_type(candidate)
+            if content.startswith(b'\xff\xd8\xff'):
+                content_type = 'image/jpeg'
+            elif content.startswith(b'\x89PNG\r\n\x1a\n'):
+                content_type = 'image/png'
+            elif content[:4] == b'RIFF' and content[8:12] == b'WEBP':
+                content_type = 'image/webp'
             if not content_type:
                 content_type = 'application/octet-stream'
 
-            with open(candidate, 'rb') as f:
-                content = f.read()
             self.send_response(200)
             self.send_header('Content-Type', content_type)
             self.send_header('Content-Length', str(len(content)))
+            self.send_header('Cache-Control', 'public, max-age=86400')
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.send_header('Connection', 'close')
             self.end_headers()
