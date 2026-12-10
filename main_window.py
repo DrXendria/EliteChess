@@ -180,8 +180,9 @@ class StandingsTable(QTableWidget):
         self.setAlternatingRowColors(True)
 
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
 
@@ -376,8 +377,9 @@ class PairingTable(QTableWidget):
         self.setAlternatingRowColors(True)
 
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         self.verticalHeader().setVisible(False)
 
@@ -808,6 +810,7 @@ class PairingTable(QTableWidget):
         if first_row >= 0:
             self.setCurrentCell(first_row, 0)
             self.selectRow(first_row)
+            self.setFocus()
 
 
 
@@ -1005,8 +1008,9 @@ class CrossTableWidget(QTableWidget):
         self.setAlternatingRowColors(True)
 
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
 
@@ -3420,6 +3424,26 @@ class MainWindow(QMainWindow):
         QApplication.instance().setStyleSheet(stylesheet)
 
 
+
+    def keyPressEvent(self, event):
+        """Forward rapid result keys (0-8, Backspace, Delete) to PairingTable whenever the Rounds tab is active."""
+        if (
+            hasattr(self, "tab_widget")
+            and hasattr(self, "pairing_table")
+            and self.tab_widget.currentIndex() == 2
+        ):
+            fw = QApplication.focusWidget()
+            if not isinstance(fw, (QLineEdit, QTextEdit, QSpinBox)):
+                rapid_keys = {
+                    Qt.Key.Key_0, Qt.Key.Key_1, Qt.Key.Key_2, Qt.Key.Key_3,
+                    Qt.Key.Key_4, Qt.Key.Key_5, Qt.Key.Key_6, Qt.Key.Key_7,
+                    Qt.Key.Key_8, Qt.Key.Key_Backspace, Qt.Key.Key_Delete,
+                }
+                if event.key() in rapid_keys or event.text().strip() in "012345678":
+                    self.pairing_table.setFocus()
+                    self.pairing_table.keyPressEvent(event)
+                    return
+        super().keyPressEvent(event)
 
     def closeEvent(self, event):
 
