@@ -769,6 +769,16 @@ class TestFideComplianceAndFeatures(unittest.TestCase):
         mx_url, mx_bin, mx_tgz = CloudflareDownloader.resolve_download_spec("Darwin", "x86_64")
         self.assertTrue(mx_url.endswith("cloudflared-darwin-amd64.tgz") and mx_bin == "cloudflared" and mx_tgz)
 
+        # 8. Forfeit-loser detector for automatic FIDE/TSF withdrawal prompt
+        from main_window import MainWindow
+        MainWindow._show_dashboard = lambda self: None
+        mw = MainWindow()
+        mw.tournament = t
+        losers_r1 = mw._find_forfeit_losers(r1)
+        self.assertEqual([p.id for _, p in losers_r1], ["a1"])
+        losers_r2 = mw._find_forfeit_losers(r2)
+        self.assertEqual([p.id for _, p in losers_r2], ["a4"])
+
 
 
 

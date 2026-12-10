@@ -25,7 +25,7 @@ from PyQt6.QtWidgets import (
     QMainWindow, QTabWidget, QWidget, QVBoxLayout, QHBoxLayout,
     QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
     QPushButton, QLabel, QComboBox, QStatusBar, QMenuBar, QMenu,
-    QFileDialog, QMessageBox, QToolBar, QLineEdit, QGroupBox,
+    QFileDialog, QMessageBox, QDialog, QToolBar, QLineEdit, QGroupBox,
     QFormLayout, QApplication, QSpinBox, QCheckBox, QTextEdit, QTextBrowser, QStyle,
     QFrame, QScrollArea, QProgressBar, QGridLayout, QSizePolicy
 )
@@ -3623,9 +3623,98 @@ class MainWindow(QMainWindow):
 
         self.tournament.current_round = rnd.round_number
 
+        # FIDE/TSF rule: offer to withdraw players who lost by forfeit in this round
+        self._prompt_withdraw_forfeit_losers(rnd)
+
         self._update_ui()
 
         self.status_bar.showMessage(f"Tur {rnd.round_number} tamamlandı!", 3000)
+
+    def _find_forfeit_losers(self, rnd) -> list[tuple[int, Player]]:
+        """Return list of (board_number, Player) for active players who lost by forfeit in `rnd`."""
+        losers = []
+        seen = set()
+        for m in rnd.matches:
+            if m.is_bye:
+                continue
+            loser_ids = []
+            if m.result == MatchResult.WHITE_FORFEIT:
+                loser_ids.append(m.white_id)
+            elif m.result == MatchResult.BLACK_FORFEIT:
+                loser_ids.append(m.black_id)
+            elif m.result == MatchResult.DOUBLE_FORFEIT:
+                loser_ids.extend([m.white_id, m.black_id])
+            for pid in loser_ids:
+                if pid in seen:
+                    continue
+                p = self.tournament.get_player_by_id(pid)
+                if p and p.is_active:
+                    seen.add(pid)
+                    losers.append((m.board, p))
+        return losers
+
+    def _prompt_withdraw_forfeit_losers(self, rnd):
+        """Per FIDE/TSF rules, prompt arbiter to withdraw players who lost by forfeit from future pairings."""
+        losers = self._find_forfeit_losers(rnd)
+        if not losers:
+            return
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Tur {rnd.round_number} — Hükmen Mağlup Olanlar")
+        dlg.setMinimumWidth(440)
+        v = QVBoxLayout(dlg)
+        v.setSpacing(10)
+
+        info = QLabel(
+            f"<b>Tur {rnd.round_number}</b> içinde hükmen mağlup olan aşağıdaki sporcular bulundu.<br>"
+            "FIDE / TSF kuralları gereği sonraki tur eşlendirmelerinden çıkarılacak (pasif yapılacak) "
+            "sporcuları seçin:"
+        )
+        info.setWordWrap(True)
+        v.addWidget(info)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setMaximumHeight(240)
+        box = QWidget()
+        box_l = QVBoxLayout(box)
+        box_l.setSpacing(6)
+
+        checks = []
+        for board_num, p in losers:
+            cb = QCheckBox(f"Masa {board_num}  —  {p.full_name}")
+            cb.setChecked(True)
+            box_l.addWidget(cb)
+            checks.append((cb, p))
+        box_l.addStretch()
+        scroll.setWidget(box)
+        v.addWidget(scroll)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        btn_keep = QPushButton("Herkes Devam Etsin")
+        btn_keep.setProperty("secondary", True)
+        btn_keep.clicked.connect(dlg.reject)
+        btn_row.addWidget(btn_keep)
+        btn_row.addStretch()
+
+        btn_apply = QPushButton("Seçilenleri Çıkar (Pasif Yap)")
+        btn_apply.setDefault(True)
+        btn_apply.clicked.connect(dlg.accept)
+        btn_row.addWidget(btn_apply)
+        v.addLayout(btn_row)
+
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            removed = 0
+            for cb, p in checks:
+                if cb.isChecked():
+                    p.is_active = False
+                    p.withdrawn_after_round = rnd.round_number
+                    removed += 1
+            if removed > 0:
+                self.status_bar.showMessage(
+                    f"{removed} sporcu hükmen mağlubiyet nedeniyle sonraki turlardan çıkarıldı.", 5000
+                )
 
 
 
