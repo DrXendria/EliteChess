@@ -632,6 +632,28 @@ class TestFideComplianceAndFeatures(unittest.TestCase):
         tbl.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_0, Qt.KeyboardModifier.NoModifier, "0"))
         self.assertEqual(rnd.matches[4].result, MatchResult.NONE)
 
+        # Clicking row 5 (bottom playable match) and typing '1' wraps straight back to undecided row 4!
+        tbl._on_cell_clicked(5, 2)
+        self.assertEqual(tbl.currentRow(), 5)
+        tbl.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_1, Qt.KeyboardModifier.NoModifier, "1"))
+        self.assertEqual(rnd.matches[5].result, MatchResult.WHITE_WIN)
+        self.assertEqual(tbl.currentRow(), 4)
+
+        # Home jumps to board 1, Up/Down navigate cleanly, Tab jumps to next undecided row
+        tbl.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Home, Qt.KeyboardModifier.NoModifier, ""))
+        self.assertEqual(tbl.currentRow(), 0)
+        tbl.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Down, Qt.KeyboardModifier.NoModifier, ""))
+        self.assertEqual(tbl.currentRow(), 1)
+        tbl.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Up, Qt.KeyboardModifier.NoModifier, ""))
+        self.assertEqual(tbl.currentRow(), 0)
+        tbl.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Tab, Qt.KeyboardModifier.NoModifier, ""))
+        self.assertEqual(tbl.currentRow(), 4)
+
+        # Accidentally selecting BYE row (row 6) auto-recovers back to undecided match row 4 on keypress
+        tbl.setCurrentCell(6, 0)
+        tbl.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_2, Qt.KeyboardModifier.NoModifier, "2"))
+        self.assertEqual(rnd.matches[4].result, MatchResult.DRAW)
+
     def test_bye_dummy_cap_mid_tournament(self):
         """FIDE Art.16.4.2: mid-tournament BYE dummy must be capped at 0.5 * completed_rounds,
         not 0.5 * num_rounds (so a 2/2 BYE player cannot get a 2.0-pt dummy after Round 2)."""

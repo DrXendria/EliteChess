@@ -30,7 +30,7 @@ from PyQt6.QtWidgets import (
     QFrame, QScrollArea, QProgressBar, QGridLayout, QSizePolicy
 )
 
-from PyQt6.QtCore import Qt, QSize, QTimer, QThread, pyqtSignal, QSettings, QUrl
+from PyQt6.QtCore import Qt, QSize, QTimer, QThread, pyqtSignal, QSettings, QUrl, QEvent
 
 from PyQt6.QtGui import QAction, QIcon, QFont, QKeySequence, QColor, QPixmap, QPainter, QPainterPath, QDesktopServices
 
@@ -40,6 +40,7 @@ class TunnelReader(QThread):
     """Background thread to read cloudflared output, wait for edge registration & DNS readiness, then emit URL."""
     url_found = pyqtSignal(str)
     log_received = pyqtSignal(str)
+    process_exited = pyqtSignal(int)
 
     def __init__(self, process):
         super().__init__()
@@ -47,12 +48,19 @@ class TunnelReader(QThread):
         self._url_emitted = False
 
     def _wait_and_emit_ready(self, url: str):
-        import time, ssl, urllib.request
+        import time, ssl, urllib.request, urllib.parse
         self.log_received.emit("<b>✓ Tünel kenar sunucuya bağlandı.</b> DNS ve erişim doğrulanıyor...")
         # Wait 4s before first DNS query so OS resolver never caches premature NXDOMAIN
         time.sleep(4)
-        ctx = ssl.create_default_context()
-        for attempt in range(6):
+        try:
+            import certifi
+            ctx = ssl.create_default_context(cafile=certifi.where())
+        except Exception:
+            ctx = ssl.create_default_context()
+        host = urllib.parse.urlparse(url).hostname or ""
+        for _ in range(6):
+            if self.process.poll() is not None:
+                return
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": "EliteChess/3.0.1"})
                 with urllib.request.urlopen(req, timeout=4, context=ctx) as resp:
@@ -61,10 +69,19 @@ class TunnelReader(QThread):
                         self.url_found.emit(url)
                         return
             except Exception:
-                pass
+                # Fallback: if DNS already resolves cleanly but local SSL proxy blocks loopback
+                if host:
+                    try:
+                        socket.getaddrinfo(host, 443)
+                        time.sleep(2)
+                        self.log_received.emit("<b>✓ DNS yayılımı tamamlandı, canlı yayın linki hazır!</b>")
+                        self.url_found.emit(url)
+                        return
+                    except Exception:
+                        pass
             time.sleep(2)
-        # Emit even if local ISP/firewall blocks loopback hair-pinning (external phones can still reach it)
-        self.url_found.emit(url)
+        if self.process.poll() is None:
+            self.url_found.emit(url)
 
     def run(self):
         import threading
@@ -102,6 +119,12 @@ class TunnelReader(QThread):
                     ).start()
         except Exception:
             pass
+        finally:
+            try:
+                rc = self.process.wait(timeout=2)
+            except Exception:
+                rc = self.process.poll()
+            self.process_exited.emit(rc if rc is not None else -1)
 
 
 class CloudflareDownloader(QThread):
@@ -131,10 +154,76 @@ class CloudflareDownloader(QThread):
             return (f"{base}/cloudflared-darwin-amd64.tgz", "cloudflared", True)
         raise RuntimeError(f"Otomatik cloudflared indirme bu platformda desteklenmiyor: {sys_name} ({arch})")
 
+    @staticmethod
+    def _verify_executable(path: str) -> bool:
+        """Run `<path> --version` cleanly on Windows/Linux/macOS to confirm the binary actually works."""
+        try:
+            kwargs = dict(capture_output=True, text=True, timeout=12, shell=False)
+            if os.name == "nt":
+                kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+            proc = subprocess.run([path, "--version"], **kwargs)
+            return proc.returncode == 0
+        except Exception:
+            return False
+
+    def _download_with_urllib(self, url: str, tmp_path: str):
+        import ssl
+        try:
+            import certifi
+            ssl_ctx = ssl.create_default_context(cafile=certifi.where())
+        except Exception:
+            ssl_ctx = ssl.create_default_context()
+
+        req = urllib.request.Request(url, headers={"User-Agent": "EliteChess/3.0.1"})
+        with urllib.request.urlopen(req, timeout=120, context=ssl_ctx) as response, open(tmp_path, "wb") as out_file:
+            total = int(response.headers.get("Content-Length") or 0)
+            downloaded = 0
+            last_pct = -1
+            while True:
+                chunk = response.read(65536)
+                if not chunk:
+                    break
+                out_file.write(chunk)
+                downloaded += len(chunk)
+                if total > 0:
+                    pct = min(99, int(downloaded * 100 / total))
+                    if pct != last_pct:
+                        last_pct = pct
+                        self.progress.emit(pct)
+
+    @staticmethod
+    def _download_with_os_tool(url: str, tmp_path: str, sys_name: str):
+        """Fallback to OS-native curl / PowerShell which automatically trust system CA stores & proxies."""
+        kwargs = dict(capture_output=True, text=True, timeout=180, shell=False)
+        if os.name == "nt":
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+
+        curl_bin = shutil.which("curl.exe" if os.name == "nt" else "curl")
+        if curl_bin:
+            proc = subprocess.run(
+                [curl_bin, "-fSL", "--retry", "2", "--connect-timeout", "20", "-o", tmp_path, url],
+                **kwargs,
+            )
+            if proc.returncode == 0 and os.path.isfile(tmp_path) and os.path.getsize(tmp_path) >= 1_000_000:
+                return
+
+        if sys_name.lower() == "windows":
+            ps_bin = shutil.which("powershell.exe") or shutil.which("powershell")
+            if ps_bin:
+                ps_cmd = (
+                    "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; "
+                    f"Invoke-WebRequest -Uri '{url}' -OutFile '{tmp_path}' -UseBasicParsing"
+                )
+                proc = subprocess.run([ps_bin, "-NoProfile", "-Command", ps_cmd], **kwargs)
+                if proc.returncode == 0 and os.path.isfile(tmp_path) and os.path.getsize(tmp_path) >= 1_000_000:
+                    return
+
+        raise RuntimeError("Sistem indirme aracı (curl/PowerShell) ile cloudflared indirilemedi.")
+
     def run(self):
         tmp_path = None
         try:
-            import platform, stat, ssl, tarfile
+            import platform, stat, tarfile
             sys_name = platform.system()
             arch = platform.machine()
             url, bin_name, is_tgz = self.resolve_download_spec(sys_name, arch)
@@ -144,30 +233,16 @@ class CloudflareDownloader(QThread):
             target = os.path.join(bin_dir, bin_name)
             tmp_path = os.path.join(bin_dir, f"{bin_name}.download.tmp")
 
-            # Use certifi bundle when available inside PyInstaller (prevents macOS/Windows SSL cert issues)
-            ssl_ctx = None
             try:
-                import certifi
-                ssl_ctx = ssl.create_default_context(cafile=certifi.where())
-            except Exception:
-                ssl_ctx = ssl.create_default_context()
-
-            req = urllib.request.Request(url, headers={"User-Agent": "EliteChess/3.0.1"})
-            with urllib.request.urlopen(req, timeout=120, context=ssl_ctx) as response, open(tmp_path, "wb") as out_file:
-                total = int(response.headers.get("Content-Length") or 0)
-                downloaded = 0
-                last_pct = -1
-                while True:
-                    chunk = response.read(65536)
-                    if not chunk:
-                        break
-                    out_file.write(chunk)
-                    downloaded += len(chunk)
-                    if total > 0:
-                        pct = min(99, int(downloaded * 100 / total))
-                        if pct != last_pct:
-                            last_pct = pct
-                            self.progress.emit(pct)
+                self._download_with_urllib(url, tmp_path)
+            except Exception as urllib_err:
+                # Fallback to OS-native curl / PowerShell (handles Windows/macOS Keychain & proxies)
+                self.progress.emit(25)
+                try:
+                    self._download_with_os_tool(url, tmp_path, sys_name)
+                    self.progress.emit(95)
+                except Exception as os_err:
+                    raise RuntimeError(f"İndirme başarısız ({urllib_err} / {os_err})")
 
             if is_tgz:
                 extracted_tmp = os.path.join(bin_dir, f"{bin_name}.extract.tmp")
@@ -195,6 +270,13 @@ class CloudflareDownloader(QThread):
                         subprocess.run(["xattr", "-d", "com.apple.quarantine", target], capture_output=True)
                     except Exception:
                         pass
+
+            if not self._verify_executable(target):
+                try:
+                    os.remove(target)
+                except Exception:
+                    pass
+                raise RuntimeError("İndirilen cloudflared çalıştırılamadı (mimari veya güvenlik engeli).")
 
             self.progress.emit(100)
             self.finished.emit(target)
@@ -444,8 +526,8 @@ class PairingTable(QTableWidget):
         self.horizontalHeader().setStretchLastSection(False)
 
         self._tournament = None
-
         self._round = None
+        self.cellClicked.connect(self._on_cell_clicked)
 
 
 
@@ -617,8 +699,9 @@ class PairingTable(QTableWidget):
             else:
 
                 combo = QComboBox()
-
                 combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                combo.setProperty("match_row", row)
+                combo.installEventFilter(self)
 
                 combo.addItem("—", MatchResult.NONE)
 
@@ -875,18 +958,29 @@ class PairingTable(QTableWidget):
 
 
 
+    def eventFilter(self, obj, event):
+        """When the arbiter clicks a result dropdown on any match row, immediately sync selection to that row."""
+        if event.type() == QEvent.Type.MouseButtonPress and isinstance(obj, QComboBox):
+            m_row = obj.property("match_row")
+            if m_row is not None and self._is_playable_match_row(int(m_row)):
+                self._select_and_focus_row(int(m_row))
+        return super().eventFilter(obj, event)
+
+    def _on_cell_clicked(self, row: int, col: int):
+        """Clicking any cell on a playable match row selects & focuses it for immediate rapid 1-8 entry."""
+        if self._is_playable_match_row(row):
+            self._select_and_focus_row(row)
+            self.setFocus()
+
     def _on_result_changed(self, row: int):
-
         if not self._round or row >= len(self._round.matches):
-
             return
-
         combo = self.cellWidget(row, 5)
-
         if combo:
-
             self._round.matches[row].result = combo.currentData()
-
+            # Keep active rapid-entry row synced if changed via mouse dropdown
+            if self._is_playable_match_row(row) and self.currentRow() != row:
+                self._select_and_focus_row(row)
             self.result_changed.emit()
 
 
@@ -963,25 +1057,45 @@ class PairingTable(QTableWidget):
 
 
 
+    def _is_playable_match_row(self, row: int) -> bool:
+        max_match_rows = len(self._round.matches) if self._round else 0
+        return 0 <= row < min(max_match_rows, self.rowCount()) and self.cellWidget(row, 5) is not None
+
     def _find_next_match_row(self, after_row: int) -> int:
-        """Return next row index strictly after `after_row` that has a match result combo."""
-        max_match_rows = len(self._round.matches) if self._round else self.rowCount()
-        for r in range(after_row + 1, min(max_match_rows, self.rowCount())):
+        """Return next row index strictly after `after_row` that has a playable match result combo."""
+        max_match_rows = len(self._round.matches) if self._round else 0
+        limit = min(max_match_rows, self.rowCount())
+        for r in range(max(0, after_row + 1), limit):
             if self.cellWidget(r, 5) is not None:
                 return r
         return -1
 
     def _find_prev_match_row(self, before_row: int) -> int:
-        """Return previous row index strictly before `before_row` that has a match result combo."""
-        max_match_rows = len(self._round.matches) if self._round else self.rowCount()
-        start = min(before_row - 1, max_match_rows - 1)
+        """Return previous row index strictly before `before_row` that has a playable match result combo."""
+        max_match_rows = len(self._round.matches) if self._round else 0
+        start = min(before_row - 1, max_match_rows - 1, self.rowCount() - 1)
         for r in range(start, -1, -1):
             if self.cellWidget(r, 5) is not None:
                 return r
         return -1
 
+    def _find_next_undecided_row(self, after_row: int = -1) -> int:
+        """Return next playable match row with MatchResult.NONE after `after_row`, wrapping around to top."""
+        if not self._round:
+            return -1
+        limit = min(len(self._round.matches), self.rowCount())
+        if limit <= 0:
+            return -1
+        start = (after_row + 1) % limit if after_row >= 0 else 0
+        for offset in range(limit):
+            r = (start + offset) % limit
+            if self.cellWidget(r, 5) is not None and self._round.matches[r].result == MatchResult.NONE:
+                return r
+        return -1
+
     def _select_and_focus_row(self, row: int):
         if 0 <= row < self.rowCount():
+            self.clearSelection()
             self.setCurrentCell(row, 0)
             self.selectRow(row)
             it = self.item(row, 0)
@@ -1015,12 +1129,44 @@ class PairingTable(QTableWidget):
         }
 
         row = self.currentRow()
-        if row < 0:
-            row = self._find_next_match_row(-1)
+
+        # Up / Down / Home / Tab navigation strictly across playable match rows (never trapped in unpaired section)
+        if key == Qt.Key.Key_Home:
+            first_row = self._find_next_match_row(-1)
+            if first_row >= 0:
+                self._select_and_focus_row(first_row)
+            return
+
+        if key == Qt.Key.Key_Tab:
+            target = self._find_next_undecided_row(row if self._is_playable_match_row(row) else -1)
+            if target >= 0:
+                self._select_and_focus_row(target)
+            return
+
+        if key == Qt.Key.Key_Up:
+            prev_row = self._find_prev_match_row(row if row >= 0 else self.rowCount())
+            if prev_row >= 0:
+                self._select_and_focus_row(prev_row)
+            return
+
+        if key == Qt.Key.Key_Down:
+            if not self._is_playable_match_row(row):
+                next_row = self._find_next_match_row(-1)
+            else:
+                next_row = self._find_next_match_row(row)
+            if next_row >= 0:
+                self._select_and_focus_row(next_row)
+            return
+
+        # If focus/selection was accidentally on a BYE or unpaired row below, auto-recover to first undecided match
+        if not self._is_playable_match_row(row):
+            row = self._find_next_undecided_row(-1)
+            if row < 0:
+                row = self._find_next_match_row(-1)
             if row >= 0:
                 self._select_and_focus_row(row)
 
-        if row >= 0:
+        if self._is_playable_match_row(row):
             # Backspace: step back to previous match row for instant typo correction
             if key == Qt.Key.Key_Backspace:
                 prev_row = self._find_prev_match_row(row)
@@ -1044,8 +1190,10 @@ class PairingTable(QTableWidget):
                     idx = combo.findData(target_res)
                     if idx >= 0:
                         combo.setCurrentIndex(idx)
-                # Always advance smoothly to next playable match row (skipping BYEs)
+                # Advance smoothly to next playable match row; if at bottom, wrap back to first undecided match above!
                 next_row = self._find_next_match_row(row)
+                if next_row < 0:
+                    next_row = self._find_next_undecided_row(-1)
                 if next_row >= 0:
                     self._select_and_focus_row(next_row)
                 return
@@ -2290,8 +2438,8 @@ class MainWindow(QMainWindow):
 
         # Quick keyboard entry legend
         shortcut_lbl = QLabel(
-            "⌨️ Hızlı Sonuç Girişi:  [1] 1-0   •   [2] ½-½   •   [3] 0-1   •   [4] 1-0(f)   •   "
-            "[5] 0-1(f)   •   [6] 0-0(f)   •   [7] ½ Bye   •   [8] 0 Bye   •   [0/Del] Temizle   •   [Backspace] Önceki Masa"
+            "Hızlı Sonuç Girişi:  [1] 1-0  •  [2] ½-½  •  [3] 0-1  •  [4] 1-0(f)  •  [5] 0-1(f)  •  "
+            "[6] 0-0(f)  •  [0/Del] Temizle  •  [↑/↓] Satır Seç  •  [Tab] Sonraki Boş Masa  •  [Home] 1. Masa  •  [Backspace] Geri"
         )
         shortcut_lbl.setWordWrap(True)
         shortcut_lbl.setStyleSheet("font-size: 11px; color: #94a3b8; padding: 2px 4px;")
@@ -3893,6 +4041,7 @@ class MainWindow(QMainWindow):
                     Qt.Key.Key_0, Qt.Key.Key_1, Qt.Key.Key_2, Qt.Key.Key_3,
                     Qt.Key.Key_4, Qt.Key.Key_5, Qt.Key.Key_6, Qt.Key.Key_7,
                     Qt.Key.Key_8, Qt.Key.Key_Backspace, Qt.Key.Key_Delete,
+                    Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Home, Qt.Key.Key_Tab,
                 }
                 if event.key() in rapid_keys or event.text().strip() in "012345678":
                     self.pairing_table.setFocus()
@@ -4424,7 +4573,11 @@ class MainWindow(QMainWindow):
         ]
 
         for local_exe in possible_paths:
-            if os.path.isfile(local_exe) and os.path.getsize(local_exe) >= 1_000_000:
+            if (
+                os.path.isfile(local_exe)
+                and os.path.getsize(local_exe) >= 1_000_000
+                and CloudflareDownloader._verify_executable(local_exe)
+            ):
                 self._run_cloudflare_process([local_exe] + cf_args)
                 return
 
@@ -4509,11 +4662,24 @@ class MainWindow(QMainWindow):
             self.cf_reader = TunnelReader(self.cf_process)
             self.cf_reader.url_found.connect(self._on_ssh_url_found)
             self.cf_reader.log_received.connect(self._on_ssh_log)
+            self.cf_reader.process_exited.connect(self._on_cf_process_exited)
             self.cf_reader.start()
-            
+
         except Exception as e:
             self.txt_broadcast_log.append(f"HATA: {e}")
             self.btn_start_cf.setEnabled(True)
             self.btn_start_cf.setText("Cloudflare Tunnel Başlat (İnternete Aç)")
             QMessageBox.warning(self, "Cloudflare Hatası", f"Tünel başlatılamadı: {e}")
+
+    def _on_cf_process_exited(self, rc: int):
+        """Reset Cloudflare UI cleanly if cloudflared exits unexpectedly."""
+        if self.cf_process is None:
+            return
+        self.cf_process = None
+        self._public_broadcast_url = ""
+        self.lbl_ngrok_url.setText("-")
+        self.btn_start_cf.setEnabled(True)
+        self.btn_start_cf.setText("Cloudflare Tunnel Başlat (İnternete Aç)")
+        self.txt_broadcast_log.append(f"<span style='color:#f87171;'>Cloudflare tüneli sonlandı (çıkış kodu: {rc}).</span>")
+        self._refresh_broadcast_preview()
 
