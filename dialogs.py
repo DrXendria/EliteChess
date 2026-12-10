@@ -572,7 +572,7 @@ class PlayerListImportDialog(QDialog):
         # File selection
         file_layout = QHBoxLayout()
         self.file_label = QLabel("Dosya seçilmedi")
-        file_btn = QPushButton("📂 Dosya Seç")
+        file_btn = QPushButton("Dosya Seç")
         file_btn.clicked.connect(self._select_file)
         file_layout.addWidget(self.file_label, 1)
         file_layout.addWidget(file_btn)
@@ -1132,7 +1132,7 @@ class DashboardDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Elite Chess - Turnuva Yöneticisi")
         self.setWindowIcon(QIcon(resource_path("resources/logo.png")))
-        self.resize(600, 400)
+        self.resize(660, 440)
         self.selected_tournament_id = None
         self.open_file_requested = False
         self._init_ui()
@@ -1176,31 +1176,36 @@ class DashboardDialog(QDialog):
         self.table.setColumnCount(3)
         self.table.setHorizontalHeaderLabels(["Turnuva Adı", "Tarih", "Son Değişiklik"])
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.doubleClicked.connect(self._on_open)
         layout.addWidget(self.table)
 
-        # Buttons
+        # Buttons (clean hierarchy & centered labels)
         btn_layout = QHBoxLayout()
-        
-        self.btn_new = QPushButton("✨ Yeni Turnuva")
+        btn_layout.setSpacing(8)
+
+        self.btn_new = QPushButton("Yeni Turnuva")
+        self.btn_new.setProperty("secondary", True)
         self.btn_new.clicked.connect(self._on_new)
         btn_layout.addWidget(self.btn_new)
 
-        self.btn_open_file = QPushButton("📁 Dosyadan Aç...")
+        self.btn_open_file = QPushButton("Dosyadan Aç...")
         self.btn_open_file.setProperty("secondary", True)
         self.btn_open_file.clicked.connect(self._on_open_file)
         btn_layout.addWidget(self.btn_open_file)
 
         btn_layout.addStretch()
 
-        self.btn_delete = QPushButton("🗑️ Sil")
+        self.btn_delete = QPushButton("Sil")
+        self.btn_delete.setProperty("danger", True)
         self.btn_delete.clicked.connect(self._on_delete)
         btn_layout.addWidget(self.btn_delete)
 
-        self.btn_open = QPushButton("📂 Turnuvayı Aç")
+        self.btn_open = QPushButton("Turnuvayı Aç")
         self.btn_open.setDefault(True)
         self.btn_open.clicked.connect(self._on_open)
         btn_layout.addWidget(self.btn_open)

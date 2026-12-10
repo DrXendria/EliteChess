@@ -1273,28 +1273,40 @@ def resource_path(relative_path):
     return os.path.join(base_path, relative_path)
 
 
-_ICON_TINT_COLOR = "#e4e6eb"
+_ICON_TINT_COLOR = "#f3f4f6"
 
 
 def _tinted_svg_icon(svg_path: str, color_hex: str) -> QIcon:
-    """Render an SVG icon tinted cleanly to color_hex for consistent Light/Dark monochrome contrast."""
+    """Render an SVG icon tinted cleanly to color_hex across Normal/Active/Selected/Disabled modes."""
     base_icon = QIcon(svg_path)
     if base_icon.isNull():
         return QIcon()
-    result = QIcon()
-    for sz in (16, 20, 24, 32):
-        pm = base_icon.pixmap(sz, sz)
-        if pm.isNull():
-            continue
+
+    def make_tinted(pm: QPixmap, hex_col: str) -> QPixmap:
         tinted = QPixmap(pm.size())
         tinted.setDevicePixelRatio(pm.devicePixelRatio())
         tinted.fill(Qt.GlobalColor.transparent)
         painter = QPainter(tinted)
         painter.drawPixmap(0, 0, pm)
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
-        painter.fillRect(tinted.rect(), QColor(color_hex))
+        painter.fillRect(tinted.rect(), QColor(hex_col))
         painter.end()
-        result.addPixmap(tinted)
+        return tinted
+
+    result = QIcon()
+    for sz in (16, 18, 20, 24, 32):
+        pm = base_icon.pixmap(sz, sz)
+        if pm.isNull():
+            continue
+        crisp = make_tinted(pm, color_hex)
+        dim = make_tinted(pm, "#6b7280")
+        result.addPixmap(crisp, QIcon.Mode.Normal, QIcon.State.Off)
+        result.addPixmap(crisp, QIcon.Mode.Normal, QIcon.State.On)
+        result.addPixmap(crisp, QIcon.Mode.Active, QIcon.State.Off)
+        result.addPixmap(crisp, QIcon.Mode.Active, QIcon.State.On)
+        result.addPixmap(crisp, QIcon.Mode.Selected, QIcon.State.Off)
+        result.addPixmap(crisp, QIcon.Mode.Selected, QIcon.State.On)
+        result.addPixmap(dim, QIcon.Mode.Disabled, QIcon.State.Off)
     return result if not result.isNull() else base_icon
 
 
@@ -1677,8 +1689,8 @@ class MainWindow(QMainWindow):
         self.sb_brand_lbl.setStyleSheet("font-size: 15px; font-weight: 700; letter-spacing: -0.2px;")
         brand_row.addWidget(self.sb_brand_lbl, 1)
 
-        self.btn_sb_toggle = QPushButton("☰")
-        self.btn_sb_toggle.setProperty("ghost", True)
+        self.btn_sb_toggle = QPushButton("≡")
+        self.btn_sb_toggle.setProperty("iconbtn", True)
         self.btn_sb_toggle.setFixedSize(30, 30)
         self.btn_sb_toggle.setToolTip("Kenar Çubuğunu Daralt / Genişlet")
         self.btn_sb_toggle.clicked.connect(self._toggle_sidebar_compact)
@@ -2388,9 +2400,9 @@ class MainWindow(QMainWindow):
             extra = "Baku Acc." if getattr(t, "use_baku_acceleration", False) else "FIDE C.04.3 (2026)"
             self.kpi_type_sub.setText(extra)
 
-        self.info_date.setText(f"📅  {t.date}" if t.date else "📅  Tarih belirtilmedi")
-        self.info_location.setText(f"📍  {t.location}" if t.location else "📍  Konum belirtilmedi")
-        self.info_arbiter.setText(f"⚖️  {t.arbiter}" if t.arbiter else "⚖️  Hakem belirtilmedi")
+        self.info_date.setText(f"Tarih: {t.date}" if t.date else "Tarih: —")
+        self.info_location.setText(f"Konum: {t.location}" if t.location else "Konum: —")
+        self.info_arbiter.setText(f"Hakem: {t.arbiter}" if t.arbiter else "Hakem: —")
 
         self.info_rounds.setText(f"{t.current_round} / {t.num_rounds}")
         if hasattr(self, "kpi_progress"):
@@ -2420,8 +2432,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "overview_leaders_lbl"):
             if t.current_round > 0 and t.players:
                 top3 = calculate_all_standings(t)[:3]
-                medals = ["🥇", "🥈", "🥉"]
-                lines = [f"{medals[i]}  <b>{s['player'].full_name}</b> — {s['score']:.1f} puan" for i, s in enumerate(top3)]
+                lines = [f"<b>{i+1}.</b>  {s['player'].full_name} — <b>{s['score']:.1f} puan</b>" for i, s in enumerate(top3)]
                 self.overview_leaders_lbl.setText("<br>".join(lines))
             else:
                 self.overview_leaders_lbl.setText("Turlar tamamlandığında liderler burada görünecektir.")
@@ -3693,7 +3704,7 @@ class MainWindow(QMainWindow):
         global _ICON_TINT_COLOR
         self.current_theme = theme
         resolved = detect_system_theme() if theme == AppTheme.SYSTEM else theme.value
-        _ICON_TINT_COLOR = "#18191c" if resolved == "light" else "#e4e6eb"
+        _ICON_TINT_COLOR = "#18191c" if resolved == "light" else "#f3f4f6"
 
         stylesheet = get_stylesheet(theme)
         QApplication.instance().setStyleSheet(stylesheet)
@@ -3717,6 +3728,8 @@ class MainWindow(QMainWindow):
             self.btn_export_html.setIcon(get_app_icon(["text-html"], local_svg="text-html.svg"))
         if hasattr(self, "btn_export_excel"):
             self.btn_export_excel.setIcon(get_app_icon(["spreadsheet"], local_svg="spreadsheet.svg"))
+        if hasattr(self, "btn_pv_refresh"):
+            self.btn_pv_refresh.setIcon(get_app_icon(["view-refresh"], local_svg="view-refresh.svg"))
         self._refresh_broadcast_preview()
 
 
@@ -3799,7 +3812,7 @@ class MainWindow(QMainWindow):
         status_layout = QFormLayout(status_group)
         status_layout.setSpacing(8)
 
-        self.lbl_server_status = QLabel("Kapalı 🔴")
+        self.lbl_server_status = QLabel("○ Kapalı")
         self.lbl_server_status.setStyleSheet("color: #f87171; font-weight: bold;")
         status_layout.addRow("Sunucu Durumu:", self.lbl_server_status)
 
@@ -3829,12 +3842,12 @@ class MainWindow(QMainWindow):
         ctrl_layout = QVBoxLayout(ctrl_group)
         ctrl_layout.setSpacing(8)
 
-        self.btn_toggle_server = QPushButton("🌐 Web Sunucusunu Başlat")
+        self.btn_toggle_server = QPushButton("Web Sunucusunu Başlat")
         self.btn_toggle_server.setFixedHeight(38)
         self.btn_toggle_server.clicked.connect(self._toggle_server)
         ctrl_layout.addWidget(self.btn_toggle_server)
 
-        self.btn_start_cf = QPushButton("☁️ Cloudflare Tunnel Başlat (İnternete Aç)")
+        self.btn_start_cf = QPushButton("Cloudflare Tunnel Başlat (İnternete Aç)")
         self.btn_start_cf.setFixedHeight(36)
         self.btn_start_cf.setProperty("secondary", True)
         self.btn_start_cf.clicked.connect(self._toggle_cloudflare_tunnel)
@@ -3842,13 +3855,13 @@ class MainWindow(QMainWindow):
 
         link_btn_row = QHBoxLayout()
         link_btn_row.setSpacing(8)
-        self.btn_open_link = QPushButton("🌐 Tarayıcıda Aç")
+        self.btn_open_link = QPushButton("Tarayıcıda Aç")
         self.btn_open_link.setProperty("secondary", True)
         self.btn_open_link.setEnabled(False)
         self.btn_open_link.clicked.connect(self._open_active_broadcast_link)
         link_btn_row.addWidget(self.btn_open_link)
 
-        self.btn_copy_link = QPushButton("🔗 Linki Kopyala")
+        self.btn_copy_link = QPushButton("Linki Kopyala")
         self.btn_copy_link.setProperty("secondary", True)
         self.btn_copy_link.setEnabled(False)
         self.btn_copy_link.clicked.connect(self._copy_broadcast_link)
@@ -3921,8 +3934,10 @@ class MainWindow(QMainWindow):
         self.btn_pv_pairings.clicked.connect(lambda: self._set_preview_mode("pairings"))
         pv_hdr.addWidget(self.btn_pv_pairings)
 
-        self.btn_pv_refresh = QPushButton("🔄")
-        self.btn_pv_refresh.setProperty("ghost", True)
+        self.btn_pv_refresh = QPushButton()
+        self.btn_pv_refresh.setIcon(get_app_icon(["view-refresh"], local_svg="view-refresh.svg"))
+        self.btn_pv_refresh.setIconSize(QSize(15, 15))
+        self.btn_pv_refresh.setProperty("iconbtn", True)
         self.btn_pv_refresh.setToolTip("Önizlemeyi Yenile")
         self.btn_pv_refresh.setFixedSize(32, 30)
         self.btn_pv_refresh.clicked.connect(self._refresh_broadcast_preview)
@@ -4106,11 +4121,11 @@ class MainWindow(QMainWindow):
 
                 
 
-                self.lbl_server_status.setText("Açık 🟢")
+                self.lbl_server_status.setText("● Açık")
 
-                self.lbl_server_status.setStyleSheet("color: green; font-weight: bold;")
+                self.lbl_server_status.setStyleSheet("color: #22c55e; font-weight: bold;")
 
-                self.btn_toggle_server.setText("🛑 Web Sunucusunu Durdur")
+                self.btn_toggle_server.setText("Web Sunucusunu Durdur")
 
                 self.btn_copy_link.setEnabled(True)
                 self.btn_open_link.setEnabled(True)
@@ -4127,14 +4142,14 @@ class MainWindow(QMainWindow):
 
             self.server_thread = None
 
-            self.lbl_server_status.setText("Kapalı 🔴")
+            self.lbl_server_status.setText("○ Kapalı")
 
-            self.lbl_server_status.setStyleSheet("color: red; font-weight: bold;")
+            self.lbl_server_status.setStyleSheet("color: #f87171; font-weight: bold;")
 
             self._local_broadcast_url = ""
             self.lbl_local_url.setText("-")
 
-            self.btn_toggle_server.setText("🌐 Web Sunucusunu Başlat")
+            self.btn_toggle_server.setText("Web Sunucusunu Başlat")
 
             self.btn_copy_link.setEnabled(bool(self._public_broadcast_url))
             self.btn_open_link.setEnabled(bool(self._public_broadcast_url))
@@ -4197,7 +4212,7 @@ class MainWindow(QMainWindow):
         self._public_broadcast_url = url
         self.txt_broadcast_log.append(f"<b>✓ Link Tespit Edildi:</b> <a href='{url}'>{url}</a>")
         self.lbl_ngrok_url.setText(f'<a href="{url}" style="color: #60a5fa;">{url}</a>')
-        self.btn_start_cf.setText("✅ Cloudflare Aktif (Durdur)")
+        self.btn_start_cf.setText("Cloudflare Aktif — Durdur")
         self.status_bar.showMessage(f"Cloudflare canlı yayın aktif: {url}", 5000)
         self.btn_copy_link.setEnabled(True)
         self.btn_open_link.setEnabled(True)
@@ -4224,7 +4239,7 @@ class MainWindow(QMainWindow):
             self.cf_process = None
             self._public_broadcast_url = ""
             self.lbl_ngrok_url.setText("-")
-            self.btn_start_cf.setText("☁️ Cloudflare Tunnel Başlat (İnternete Aç)")
+            self.btn_start_cf.setText("Cloudflare Tunnel Başlat (İnternete Aç)")
             self.txt_broadcast_log.append("Cloudflare tüneli durduruldu.")
             self._refresh_broadcast_preview()
             return
@@ -4323,7 +4338,7 @@ class MainWindow(QMainWindow):
 
     def _on_download_error(self, err):
         self.btn_start_cf.setEnabled(True)
-        self.btn_start_cf.setText("☁️ Cloudflare Tunnel Başlat (İnternete Aç)")
+        self.btn_start_cf.setText("Cloudflare Tunnel Başlat (İnternete Aç)")
         self.txt_broadcast_log.append(f"İndirme Hatası: {err}")
         QMessageBox.warning(self, "Hata", f"Araç indirilemedi: {err}")
 
@@ -4349,7 +4364,7 @@ class MainWindow(QMainWindow):
                     text=True,
                     shell=False
                 )
-            self.btn_start_cf.setText("🛑 Cloudflare Durdur")
+            self.btn_start_cf.setText("Cloudflare Durdur")
             
             self.cf_reader = TunnelReader(self.cf_process)
             self.cf_reader.url_found.connect(self._on_ssh_url_found)
@@ -4359,6 +4374,6 @@ class MainWindow(QMainWindow):
         except Exception as e:
             self.txt_broadcast_log.append(f"HATA: {e}")
             self.btn_start_cf.setEnabled(True)
-            self.btn_start_cf.setText("☁️ Cloudflare Tunnel Başlat (İnternete Aç)")
+            self.btn_start_cf.setText("Cloudflare Tunnel Başlat (İnternete Aç)")
             QMessageBox.warning(self, "Cloudflare Hatası", f"Tünel başlatılamadı: {e}")
 

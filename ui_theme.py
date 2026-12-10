@@ -141,7 +141,7 @@ def _light_stylesheet() -> str:
     }}
     QPushButton[nav="true"] {{
         background-color: transparent;
-        color: #525660;
+        color: #3f4550;
         border: none;
         border-radius: 8px;
         padding: 9px 12px;
@@ -150,13 +150,27 @@ def _light_stylesheet() -> str:
         min-width: 0px;
     }}
     QPushButton[nav="true"]:hover {{
-        background-color: #f1f2f5;
-        color: #141517;
+        background-color: #f0f2f5;
+        color: #111316;
     }}
     QPushButton[nav="true"][active="true"] {{
-        background-color: #18191c;
-        color: #ffffff;
+        background-color: #e6e8ee;
+        color: #111316;
         font-weight: 600;
+    }}
+    QPushButton[iconbtn="true"] {{
+        background-color: transparent;
+        color: #18191c;
+        border: 1px solid #dfe2e8;
+        border-radius: 7px;
+        padding: 0px;
+        min-width: 0px;
+        font-size: 15px;
+        font-weight: 600;
+    }}
+    QPushButton[iconbtn="true"]:hover {{
+        background-color: #eff1f4;
+        border-color: #c8cdd6;
     }}
     QPushButton[ghost="true"] {{
         background-color: transparent;
@@ -417,7 +431,7 @@ def _dark_stylesheet() -> str:
     }}
     QPushButton[nav="true"] {{
         background-color: transparent;
-        color: #9399a6;
+        color: #c8cdd6;
         border: none;
         border-radius: 8px;
         padding: 9px 12px;
@@ -427,12 +441,27 @@ def _dark_stylesheet() -> str:
     }}
     QPushButton[nav="true"]:hover {{
         background-color: #1c1f25;
-        color: #f3f4f6;
+        color: #ffffff;
     }}
     QPushButton[nav="true"][active="true"] {{
         background-color: #242830;
         color: #ffffff;
         font-weight: 600;
+    }}
+    QPushButton[iconbtn="true"] {{
+        background-color: #181a1f;
+        color: #f3f4f6;
+        border: 1px solid #2b2f38;
+        border-radius: 7px;
+        padding: 0px;
+        min-width: 0px;
+        font-size: 15px;
+        font-weight: 600;
+    }}
+    QPushButton[iconbtn="true"]:hover {{
+        background-color: #242830;
+        border-color: #3d4350;
+        color: #ffffff;
     }}
     QPushButton[ghost="true"] {{
         background-color: #181a1f;
@@ -693,7 +722,7 @@ def _modern_dark_stylesheet() -> str:
     }}
     QPushButton[nav="true"] {{
         background-color: transparent;
-        color: #9ca3af;
+        color: #d1d5db;
         border: none;
         border-radius: 8px;
         padding: 9px 12px;
@@ -709,6 +738,21 @@ def _modern_dark_stylesheet() -> str:
         background-color: rgba(255, 255, 255, 0.12);
         color: #ffffff;
         font-weight: 600;
+    }}
+    QPushButton[iconbtn="true"] {{
+        background-color: rgba(255, 255, 255, 0.05);
+        color: #f3f4f6;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 7px;
+        padding: 0px;
+        min-width: 0px;
+        font-size: 15px;
+        font-weight: 600;
+    }}
+    QPushButton[iconbtn="true"]:hover {{
+        background-color: rgba(255, 255, 255, 0.10);
+        border-color: rgba(255, 255, 255, 0.22);
+        color: #ffffff;
     }}
     QPushButton[ghost="true"] {{
         background-color: rgba(255, 255, 255, 0.04);
