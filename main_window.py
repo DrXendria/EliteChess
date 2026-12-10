@@ -1373,16 +1373,7 @@ class MainWindow(QMainWindow):
 
 
         self.server_thread = None
-
-        self.ngrok_process = None
-
-        self.ssh_process = None
-
-        self.cf_process = None  # Cloudflare process
-
-        self.ngrok_timer = QTimer(self)
-
-        self.ngrok_timer.timeout.connect(self._update_ngrok_status)
+        self.cf_process = None  # Cloudflare Tunnel process
 
 
 
@@ -2475,11 +2466,10 @@ class MainWindow(QMainWindow):
 
 
 
-        # Sync Web Server
-
+        # Sync Web Server & Live Broadcast Preview
         if self.server_thread:
-
             self.server_thread.update_tournament(self.tournament)
+        self._refresh_broadcast_preview()
 
 
 
@@ -2939,7 +2929,7 @@ class MainWindow(QMainWindow):
     def _show_about(self):
         QMessageBox.about(self, "Elite Chess Hakkında",
             "<h3>Elite Chess Tournament Manager</h3>"
-            "<p>Version 3.0.0</p>"
+            "<p>Version 3.0.1</p>"
             "<p>Profesyonel satranç turnuva yönetimi ve canlı yayın sistemi.</p>"
             "<hr>"
             "<p><b>Designed & Developed by Emir Cica</b></p>")
@@ -3727,6 +3717,7 @@ class MainWindow(QMainWindow):
             self.btn_export_html.setIcon(get_app_icon(["text-html"], local_svg="text-html.svg"))
         if hasattr(self, "btn_export_excel"):
             self.btn_export_excel.setIcon(get_app_icon(["spreadsheet"], local_svg="spreadsheet.svg"))
+        self._refresh_broadcast_preview()
 
 
 
@@ -3775,35 +3766,15 @@ class MainWindow(QMainWindow):
         # Clean up server and tunnels on exit
 
         if self.server_thread:
-
             self.server_thread.stop()
 
-        if self.ngrok_process:
-
-            try:
-
-                subprocess.run(["taskkill", "/F", "/IM", "ngrok.exe", "/T"], shell=True, capture_output=True)
-
-            except: pass
-
-        if self.ssh_process:
-
-            self.ssh_process.terminate()
-
         if self.cf_process:
-
-            # Kill process tree for npx/cloudflared
-
             if os.name == 'nt':
-
                 try:
-
                     subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.cf_process.pid)], shell=True, capture_output=True)
-
-                except: pass
-
+                except Exception:
+                    pass
             else:
-
                 self.cf_process.terminate()
 
         
@@ -3814,29 +3785,27 @@ class MainWindow(QMainWindow):
         self.broadcast_tab = QScrollArea()
         self.broadcast_tab.setWidgetResizable(True)
         bc_inner = QWidget()
-        layout = QVBoxLayout(bc_inner)
+        outer = QHBoxLayout(bc_inner)
+        outer.setContentsMargins(6, 6, 6, 6)
+        outer.setSpacing(12)
         self.broadcast_tab.setWidget(bc_inner)
 
+        # ── Left Column: Controls, Cloudflare Tunnel, QR Code, Log ──
+        left_col = QVBoxLayout()
+        left_col.setSpacing(10)
 
-
-        # Server Status Group
-
-        status_group = QGroupBox("Yayın Sunucusu Durumu")
-
+        # Server Status & Links Card
+        status_group = QGroupBox("Yayın Sunucusu & Cloudflare Tunnel")
         status_layout = QFormLayout(status_group)
-
-
+        status_layout.setSpacing(8)
 
         self.lbl_server_status = QLabel("Kapalı 🔴")
-
-        self.lbl_server_status.setStyleSheet("color: red; font-weight: bold;")
-
+        self.lbl_server_status.setStyleSheet("color: #f87171; font-weight: bold;")
         status_layout.addRow("Sunucu Durumu:", self.lbl_server_status)
-
-
 
         self._local_broadcast_url = ""
         self._public_broadcast_url = ""
+        self._active_broadcast_url = ""
 
         self.lbl_local_url = QLabel("-")
         self.lbl_local_url.setTextFormat(Qt.TextFormat.RichText)
@@ -3851,31 +3820,25 @@ class MainWindow(QMainWindow):
         self.lbl_ngrok_url.setOpenExternalLinks(False)
         self.lbl_ngrok_url.linkActivated.connect(self._open_url_in_browser)
         self.lbl_ngrok_url.setStyleSheet("color: #60a5fa; font-weight: bold;")
-        status_layout.addRow("İnternet Linki:", self.lbl_ngrok_url)
+        status_layout.addRow("Cloudflare Linki:", self.lbl_ngrok_url)
 
+        left_col.addWidget(status_group)
 
-
-        layout.addWidget(status_group)
-
-
-
-        # Controls Group
-
+        # Controls Card
         ctrl_group = QGroupBox("Kontrol Paneli")
-
         ctrl_layout = QVBoxLayout(ctrl_group)
-
-
+        ctrl_layout.setSpacing(8)
 
         self.btn_toggle_server = QPushButton("🌐 Web Sunucusunu Başlat")
-
-        self.btn_toggle_server.setFixedHeight(40)
-
+        self.btn_toggle_server.setFixedHeight(38)
         self.btn_toggle_server.clicked.connect(self._toggle_server)
-
         ctrl_layout.addWidget(self.btn_toggle_server)
 
-
+        self.btn_start_cf = QPushButton("☁️ Cloudflare Tunnel Başlat (İnternete Aç)")
+        self.btn_start_cf.setFixedHeight(36)
+        self.btn_start_cf.setProperty("secondary", True)
+        self.btn_start_cf.clicked.connect(self._toggle_cloudflare_tunnel)
+        ctrl_layout.addWidget(self.btn_start_cf)
 
         link_btn_row = QHBoxLayout()
         link_btn_row.setSpacing(8)
@@ -3892,77 +3855,19 @@ class MainWindow(QMainWindow):
         link_btn_row.addWidget(self.btn_copy_link)
         ctrl_layout.addLayout(link_btn_row)
 
+        left_col.addWidget(ctrl_group)
 
-
-        layout.addWidget(ctrl_group)
-
-
-
-        # ngrok Settings Group
-
-        ngrok_group = QGroupBox("ngrok İnternet Yayını Ayarları")
-
-        ngrok_layout = QFormLayout(ngrok_group)
-
-
-
-        self.txt_ngrok_token = QLineEdit()
-
-        self.txt_ngrok_token.setPlaceholderText("ngrok authtoken buraya yapıştırın...")
-
-        self.txt_ngrok_token.setEchoMode(QLineEdit.EchoMode.Password)
-
-        ngrok_layout.addRow("Auth Token:", self.txt_ngrok_token)
-
-
-
-        self.btn_start_ngrok = QPushButton("🚀 Dünyaya Aç (ngrok Başlat)")
-        self.btn_start_ngrok.setProperty("secondary", True)
-        self.btn_start_ngrok.clicked.connect(self._start_ngrok)
-        ngrok_layout.addRow("", self.btn_start_ngrok)
-
-
-
-        layout.addWidget(ngrok_group)
-
-
-
-        # SSH Tunnel Group (Zero Login)
-
-        ssh_group = QGroupBox("Hızlı İnternet Yayını (Üyelik Gerektirmez)")
-
-        ssh_layout = QVBoxLayout(ssh_group)
-
-        
-
-        # Cloudflare Button
-        self.btn_start_cf = QPushButton("☁️ Cloudflare Tunnel ile Başlat (Önerilen)")
-        self.btn_start_cf.setFixedHeight(36)
-        self.btn_start_cf.setProperty("secondary", True)
-        self.btn_start_cf.clicked.connect(self._toggle_cloudflare_tunnel)
-        ssh_layout.addWidget(self.btn_start_cf)
-
-        # SSH Button (Old)
-        self.btn_start_ssh = QPushButton("⚡ localhost.run ile Başlat (Alternatif)")
-        self.btn_start_ssh.setProperty("secondary", True)
-        self.btn_start_ssh.clicked.connect(self._toggle_ssh_tunnel)
-        ssh_layout.addWidget(self.btn_start_ssh)
-
-        
-
-        layout.addWidget(ssh_group)
-
-        # QR Code Group (Live Broadcast Sharing)
+        # QR Code Card (Live Broadcast Sharing)
         qr_group = QGroupBox("Salon Paylaşımı — QR Kod")
         qr_layout = QHBoxLayout(qr_group)
         self.lbl_qr_code = QLabel("Canlı yayın linki oluştuğunda\nQR kod burada görünecektir.")
         self.lbl_qr_code.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_qr_code.setFixedSize(160, 160)
+        self.lbl_qr_code.setFixedSize(156, 156)
         self.lbl_qr_code.setStyleSheet("border: 1px dashed #64748b; border-radius: 8px; color: #64748b; font-size: 11px;")
         qr_layout.addWidget(self.lbl_qr_code)
 
         qr_ctrl = QVBoxLayout()
-        self.lbl_qr_hint = QLabel("Oyuncular telefon kamerasıyla okutup canlı eşlendirme ve sıralamayı anında görebilir.")
+        self.lbl_qr_hint = QLabel("Oyuncular telefon kamerasıyla okutup canlı eşlendirme, sıralama ve çapraz tabloyu anında görebilir.")
         self.lbl_qr_hint.setWordWrap(True)
         qr_ctrl.addWidget(self.lbl_qr_hint)
         self.btn_qr_poster = QPushButton("QR Afişi PDF Kaydet")
@@ -3972,42 +3877,205 @@ class MainWindow(QMainWindow):
         qr_ctrl.addWidget(self.btn_qr_poster)
         qr_ctrl.addStretch()
         qr_layout.addLayout(qr_ctrl, 1)
-        layout.addWidget(qr_group)
-        self._active_broadcast_url = ""
+        left_col.addWidget(qr_group)
 
         # Connection Log
-
         log_group = QGroupBox("Bağlantı Günlüğü")
-
         log_layout = QVBoxLayout(log_group)
-
         self.txt_broadcast_log = QTextBrowser()
         self.txt_broadcast_log.setReadOnly(True)
         self.txt_broadcast_log.setOpenExternalLinks(False)
         self.txt_broadcast_log.setOpenLinks(False)
         self.txt_broadcast_log.anchorClicked.connect(lambda qurl: self._open_url_in_browser(qurl.toString()))
-        self.txt_broadcast_log.setFixedHeight(100)
+        self.txt_broadcast_log.setFixedHeight(105)
         self.txt_broadcast_log.setStyleSheet("font-family: Consolas, monospace; font-size: 11px; background: #090a0c; color: #22c55e;")
-
         log_layout.addWidget(self.txt_broadcast_log)
+        left_col.addWidget(log_group)
 
-        layout.addWidget(log_group)
+        left_col.addStretch()
+        outer.addLayout(left_col, 1)
 
-        
+        # ── Right Column: Live Web Broadcast Preview Panel ──
+        preview_card = QFrame()
+        preview_card.setProperty("card", True)
+        preview_card.setMinimumWidth(340)
+        pv_layout = QVBoxLayout(preview_card)
+        pv_layout.setContentsMargins(14, 14, 14, 14)
+        pv_layout.setSpacing(10)
 
-        info_lbl = QLabel("Not: ngrok veya SSH kullanarak internetten yayın yapmak için önce 'Web Sunucusunu Başlat' butonuna basmalısınız.")
+        # Preview Header + Refresh
+        pv_hdr = QHBoxLayout()
+        pv_title = QLabel("Canlı Site Önizleme")
+        pv_title.setStyleSheet("font-size: 14px; font-weight: 700;")
+        pv_hdr.addWidget(pv_title)
+        pv_hdr.addStretch()
 
-        info_lbl.setWordWrap(True)
+        self._preview_mode = "standings"
+        self.btn_pv_standings = QPushButton("Sıralama")
+        self.btn_pv_standings.setProperty("secondary", True)
+        self.btn_pv_standings.clicked.connect(lambda: self._set_preview_mode("standings"))
+        pv_hdr.addWidget(self.btn_pv_standings)
 
-        info_lbl.setStyleSheet("color: #666; font-style: italic;")
+        self.btn_pv_pairings = QPushButton("Eşlendirmeler")
+        self.btn_pv_pairings.setProperty("ghost", True)
+        self.btn_pv_pairings.clicked.connect(lambda: self._set_preview_mode("pairings"))
+        pv_hdr.addWidget(self.btn_pv_pairings)
 
-        layout.addWidget(info_lbl)
+        self.btn_pv_refresh = QPushButton("🔄")
+        self.btn_pv_refresh.setProperty("ghost", True)
+        self.btn_pv_refresh.setToolTip("Önizlemeyi Yenile")
+        self.btn_pv_refresh.setFixedSize(32, 30)
+        self.btn_pv_refresh.clicked.connect(self._refresh_broadcast_preview)
+        pv_hdr.addWidget(self.btn_pv_refresh)
+        pv_layout.addLayout(pv_hdr)
 
+        # Mini Browser Address Bar
+        addr_bar = QFrame()
+        addr_bar.setProperty("kpi", True)
+        addr_layout = QHBoxLayout(addr_bar)
+        addr_layout.setContentsMargins(10, 6, 10, 6)
+        self.lbl_pv_dot = QLabel("○ Önizleme")
+        self.lbl_pv_dot.setStyleSheet("font-size: 11px; font-weight: 700; color: #8b909a;")
+        addr_layout.addWidget(self.lbl_pv_dot)
+        self.lbl_pv_url = QLabel("Sunucu başlatılmadı")
+        self.lbl_pv_url.setProperty("muted", True)
+        addr_layout.addWidget(self.lbl_pv_url, 1)
+        pv_layout.addWidget(addr_bar)
 
+        # Rendered Live Preview Browser
+        self.broadcast_preview = QTextBrowser()
+        self.broadcast_preview.setReadOnly(True)
+        self.broadcast_preview.setOpenExternalLinks(False)
+        self.broadcast_preview.setOpenLinks(False)
+        self.broadcast_preview.setMinimumHeight(380)
+        pv_layout.addWidget(self.broadcast_preview, 1)
 
-        layout.addStretch()
+        outer.addWidget(preview_card, 1)
 
         self.tab_widget.addTab(self.broadcast_tab, get_app_icon(["broadcast", "applications-internet"], local_svg="broadcast.svg"), "Canlı Yayın")
+
+    def _set_preview_mode(self, mode: str):
+        self._preview_mode = mode
+        if hasattr(self, "btn_pv_standings") and hasattr(self, "btn_pv_pairings"):
+            self.btn_pv_standings.setProperty("secondary", mode == "standings")
+            self.btn_pv_standings.setProperty("ghost", mode != "standings")
+            self.btn_pv_pairings.setProperty("secondary", mode == "pairings")
+            self.btn_pv_pairings.setProperty("ghost", mode != "pairings")
+            for b in (self.btn_pv_standings, self.btn_pv_pairings):
+                b.style().unpolish(b)
+                b.style().polish(b)
+        self._refresh_broadcast_preview()
+
+    def _refresh_broadcast_preview(self):
+        """Render a real-time Granite Monochrome preview of the live broadcast site."""
+        if not hasattr(self, "broadcast_preview") or not hasattr(self, "tournament"):
+            return
+        import html as html_lib
+        t = self.tournament
+        active_url = self._get_active_broadcast_url()
+        if self.server_thread:
+            self.lbl_pv_dot.setText("● Canlı")
+            self.lbl_pv_dot.setStyleSheet("font-size: 11px; font-weight: 700; color: #22c55e;")
+            self.lbl_pv_url.setText(active_url or "http://127.0.0.1:8080")
+        else:
+            self.lbl_pv_dot.setText("○ Önizleme")
+            self.lbl_pv_dot.setStyleSheet("font-size: 11px; font-weight: 700; color: #8b909a;")
+            self.lbl_pv_url.setText("Sunucu kapalı — canlı veri önizlemesi")
+
+        resolved = detect_system_theme() if self.current_theme == AppTheme.SYSTEM else self.current_theme.value
+        is_light = (resolved == "light")
+        bg = "#f8f9fa" if is_light else "#111316"
+        card_bg = "#ffffff" if is_light else "#181b20"
+        fg = "#18191c" if is_light else "#f3f4f6"
+        muted = "#646a73" if is_light else "#8b909a"
+        border = "#e4e6ea" if is_light else "#262930"
+
+        latest_rnd = t.rounds[-1] if t.rounds else None
+        rnd_num = latest_rnd.round_number if latest_rnd else t.current_round
+        meta_html = (
+            f"<div style='background:{card_bg}; border:1px solid {border}; border-radius:8px; padding:10px 12px; margin-bottom:10px;'>"
+            f"<div style='font-size:14px; font-weight:700; color:{fg};'>{html_lib.escape(t.name or 'Yeni Turnuva')}</div>"
+            f"<div style='font-size:11px; color:{muted}; margin-top:3px;'>"
+            f"Tur {rnd_num}/{t.num_rounds} &nbsp;•&nbsp; {len(t.players)} Sporcu"
+            f"</div></div>"
+        )
+
+        body_html = ""
+        if self._preview_mode == "standings":
+            standings = calculate_all_standings(t)
+            tb_keys = t.tiebreak_order[:2]
+            if not standings:
+                body_html = f"<p style='color:{muted}; text-align:center; padding:24px;'>Henüz sporcu eklenmedi.</p>"
+            else:
+                th_tbs = "".join(f"<th align='center'>{html_lib.escape(tb.value)}</th>" for tb in tb_keys)
+                rows = []
+                for s in standings[:25]:
+                    p = s["player"]
+                    medal = {1: "🥇", 2: "🥈", 3: "🥉"}.get(s["rank"], str(s["rank"]))
+                    td_tbs = "".join(
+                        f"<td align='center' style='color:{muted};'>{s['tiebreaks'].get(tb, 0.0):.1f}</td>"
+                        for tb in tb_keys
+                    )
+                    rows.append(
+                        f"<tr>"
+                        f"<td align='center'><b>{medal}</b></td>"
+                        f"<td><b>{html_lib.escape(p.full_name)}</b>"
+                        f"<br><span style='font-size:10px; color:{muted};'>{p.rating if p.rating > 0 else 'UKD’siz'}</span></td>"
+                        f"<td align='center'><b>{s['score']:.1f}</b></td>"
+                        f"{td_tbs}</tr>"
+                    )
+                more = f"<p style='font-size:10px; color:{muted}; text-align:center;'>+ {len(standings) - 25} sporcu daha...</p>" if len(standings) > 25 else ""
+                body_html = (
+                    f"<table width='100%' cellspacing='0' cellpadding='5' style='border-collapse:collapse; background:{card_bg}; font-size:11px;'>"
+                    f"<tr style='border-bottom:1px solid {border}; color:{muted};'>"
+                    f"<th align='center' width='36'>#</th><th align='left'>Sporcu</th>"
+                    f"<th align='center' width='48'>Puan</th>{th_tbs}</tr>"
+                    f"{''.join(rows)}</table>{more}"
+                )
+        else:
+            if not latest_rnd or not latest_rnd.matches:
+                body_html = f"<p style='color:{muted}; text-align:center; padding:24px;'>Henüz eşlendirme oluşturulmadı.</p>"
+            else:
+                res_map = {
+                    MatchResult.NONE: "vs",
+                    MatchResult.WHITE_WIN: "1 - 0",
+                    MatchResult.BLACK_WIN: "0 - 1",
+                    MatchResult.DRAW: "½ - ½",
+                    MatchResult.BLACK_FORFEIT: "1 - 0 (H)",
+                    MatchResult.WHITE_FORFEIT: "0 - 1 (H)",
+                    MatchResult.DOUBLE_FORFEIT: "0 - 0 (H)",
+                    MatchResult.BYE: "1 (BYE)",
+                    MatchResult.HALF_POINT_BYE: "½ (BYE)",
+                    MatchResult.ZERO_POINT_BYE: "0 (BYE)",
+                }
+                rows = []
+                for m in latest_rnd.matches[:25]:
+                    wp = t.get_player_by_id(m.white_id)
+                    bp = t.get_player_by_id(m.black_id) if m.black_id != "BYE" else None
+                    w_name = wp.full_name if wp else m.white_id
+                    b_name = bp.full_name if bp else "BYE"
+                    res_txt = res_map.get(m.result, "vs")
+                    rows.append(
+                        f"<tr>"
+                        f"<td align='center' style='color:{muted};'><b>{m.board}</b></td>"
+                        f"<td>{html_lib.escape(w_name)}</td>"
+                        f"<td align='center'><b>{html_lib.escape(res_txt)}</b></td>"
+                        f"<td align='right'>{html_lib.escape(b_name)}</td>"
+                        f"</tr>"
+                    )
+                body_html = (
+                    f"<div style='font-size:11px; color:{muted}; margin-bottom:6px;'><b>Tur {latest_rnd.round_number} Eşlendirmeleri</b></div>"
+                    f"<table width='100%' cellspacing='0' cellpadding='5' style='border-collapse:collapse; background:{card_bg}; font-size:11px;'>"
+                    f"<tr style='border-bottom:1px solid {border}; color:{muted};'>"
+                    f"<th align='center' width='34'>M</th><th align='left'>Beyaz</th>"
+                    f"<th align='center' width='66'>Sonuç</th><th align='right'>Siyah</th></tr>"
+                    f"{''.join(rows)}</table>"
+                )
+
+        self.broadcast_preview.setHtml(
+            f"<html><body style='background:{bg}; color:{fg}; font-family:Noto Sans, Cantarell, sans-serif; margin:6px;'>"
+            f"{meta_html}{body_html}</body></html>"
+        )
 
 
 
@@ -4073,82 +4141,6 @@ class MainWindow(QMainWindow):
             self.status_bar.showMessage("Web sunucusu durduruldu.", 3000)
             self._update_ui()
 
-
-
-    def _start_ngrok(self):
-
-        token = self.txt_ngrok_token.text().strip()
-
-        if token:
-
-            subprocess.run(["ngrok", "config", "add-authtoken", token], shell=True)
-
-        
-
-        try:
-
-            # Start ngrok process
-
-            self.ngrok_process = subprocess.Popen(
-
-                ["ngrok", "http", "8080"], 
-
-                shell=True, 
-
-                stdout=subprocess.PIPE, 
-
-                stderr=subprocess.PIPE
-
-            )
-
-            self.ngrok_timer.start(2000) # Poll every 2 seconds for URL
-
-            self.btn_start_ngrok.setEnabled(False)
-
-            self.btn_start_ngrok.setText("⏳ ngrok Başlatılıyor...")
-
-        except Exception as e:
-
-            QMessageBox.warning(self, "ngrok Hatasıı", f"ngrok başlatılamadı. Dosyanın mevcut ve PATH'de olduğundan emin olun.\nHata: {e}")
-
-
-
-    def _update_ngrok_status(self):
-        url = self._get_ngrok_url()
-        if url:
-            self._public_broadcast_url = url
-            self.lbl_ngrok_url.setText(f'<a href="{url}" style="color: #60a5fa;">{url}</a>')
-            self.btn_start_ngrok.setText("✅ ngrok Çalışıyor")
-            self.btn_copy_link.setEnabled(True)
-            self.btn_open_link.setEnabled(True)
-            self._update_broadcast_qr(url)
-            self.ngrok_timer.stop()
-            self.status_bar.showMessage(f"İnternet yayını aktif: {url}", 5000)
-
-
-
-    def _get_ngrok_url(self):
-
-        try:
-
-            with urllib.request.urlopen("http://localhost:4040/api/tunnels") as response:
-
-                data = json.loads(response.read().decode())
-
-                for tunnel in data['tunnels']:
-
-                    if tunnel['proto'] == 'https':
-
-                        return tunnel['public_url']
-
-        except:
-
-            pass
-
-        return None
-
-
-
     def _open_url_in_browser(self, url: str):
         """Open URL reliably in system browser, stripping PyInstaller's LD_LIBRARY_PATH on Linux."""
         url = (url or "").strip()
@@ -4198,83 +4190,24 @@ class MainWindow(QMainWindow):
 
 
 
-    def _toggle_ssh_tunnel(self):
-        if self.ssh_process and self.ssh_process.poll() is None:
-            try:
-                self.ssh_process.terminate()
-                self.ssh_process.wait(1000)
-            except:
-                if os.name == 'nt':
-                    subprocess.run(['taskkill', '/F', '/T', '/PID', str(self.ssh_process.pid)], shell=True, capture_output=True)
-            self.ssh_process = None
-            self._public_broadcast_url = ""
-            self.lbl_ngrok_url.setText("-")
-            self.btn_start_ssh.setText("⚡ localhost.run ile Başlat (Alternatif)")
-            self.btn_start_cf.setEnabled(True)
-            self.txt_broadcast_log.append("SSH tüneli durduruldu.")
-            return
-
-        if not self.server_thread:
-            QMessageBox.warning(self, "Uyarı", "Önce web sunucusunu başlatmalısınız!")
-            return
-
-        try:
-            self.txt_broadcast_log.append("SSH bağlantısı başlatılıyor (localhost.run)...")
-            self.ssh_process = subprocess.Popen(
-                ["ssh", "-o", "StrictHostKeyChecking=no", "-o", "ServerAliveInterval=30", "-R", "80:127.0.0.1:8080", "nokey@localhost.run"],
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
-            )
-            self.btn_start_ssh.setText("🛑 SSH Durdur")
-            self.btn_start_cf.setEnabled(False)
-            
-            self.ssh_reader = TunnelReader(self.ssh_process)
-            self.ssh_reader.url_found.connect(self._on_ssh_url_found)
-            self.ssh_reader.log_received.connect(self._on_ssh_log)
-            self.ssh_reader.start()
-        except Exception as e:
-            self.txt_broadcast_log.append(f"HATA: {e}")
-            QMessageBox.warning(self, "SSH Hatası", f"SSH başlatılamadı: {e}")
-
-
-
     def _on_ssh_log(self, text):
-
         self.txt_broadcast_log.append(text.strip())
 
-
-
     def _on_ssh_url_found(self, url):
-
         self._public_broadcast_url = url
         self.txt_broadcast_log.append(f"<b>✓ Link Tespit Edildi:</b> <a href='{url}'>{url}</a>")
-
         self.lbl_ngrok_url.setText(f'<a href="{url}" style="color: #60a5fa;">{url}</a>')
-
-        self.btn_start_ssh.setText("✅ Hızlı Yayın Aktif")
-
-        self.btn_start_cf.setText("✅ Cloudflare Aktif")
-
-        self.status_bar.showMessage(f"Hızlı yayın aktif: {url}", 5000)
-
+        self.btn_start_cf.setText("✅ Cloudflare Aktif (Durdur)")
+        self.status_bar.showMessage(f"Cloudflare canlı yayın aktif: {url}", 5000)
         self.btn_copy_link.setEnabled(True)
         self.btn_open_link.setEnabled(True)
         self._update_broadcast_qr(url)
-
-        
-
-        # Add a tip for Cloudflare 1033 error
+        self._refresh_broadcast_preview()
 
         if "trycloudflare.com" in url:
-
-            self.txt_broadcast_log.append("<br><span style='color: #fbbf24;'>💡 İpucu: Eğer 'Error 1033' devam ederse:<br>"
-
-                                         "1. Güvenlik duvarınızın (Firewall) bağlantıyı engellemediğinden emin olun.<br>"
-
-                                         "2. Web sunucusunu durdurup tekrar başlatmayı deneyin.<br>"
-
-                                         "3. Tünelin tam oturması için 10-15 saniye bekleyin.</span>")
-
-
+            self.txt_broadcast_log.append(
+                "<br><span style='color: #fbbf24;'>💡 İpucu: Eğer 'Error 1033' görünürse tünelin oturması için 5-10 saniye bekleyin.</span>"
+            )
 
     def _toggle_cloudflare_tunnel(self):
         if self.cf_process and self.cf_process.poll() is None:
@@ -4291,9 +4224,9 @@ class MainWindow(QMainWindow):
             self.cf_process = None
             self._public_broadcast_url = ""
             self.lbl_ngrok_url.setText("-")
-            self.btn_start_cf.setText("☁️ Cloudflare Tunnel ile Başlat (Önerilen)")
-            self.btn_start_ssh.setEnabled(True)
+            self.btn_start_cf.setText("☁️ Cloudflare Tunnel Başlat (İnternete Aç)")
             self.txt_broadcast_log.append("Cloudflare tüneli durduruldu.")
+            self._refresh_broadcast_preview()
             return
 
         if not self.server_thread:
@@ -4390,7 +4323,7 @@ class MainWindow(QMainWindow):
 
     def _on_download_error(self, err):
         self.btn_start_cf.setEnabled(True)
-        self.btn_start_cf.setText("☁️ Cloudflare Tunnel ile Başlat (Önerilen)")
+        self.btn_start_cf.setText("☁️ Cloudflare Tunnel Başlat (İnternete Aç)")
         self.txt_broadcast_log.append(f"İndirme Hatası: {err}")
         QMessageBox.warning(self, "Hata", f"Araç indirilemedi: {err}")
 
@@ -4416,8 +4349,7 @@ class MainWindow(QMainWindow):
                     text=True,
                     shell=False
                 )
-            self.btn_start_ssh.setEnabled(False)
-            self.btn_start_cf.setText("🛑 CF Durdur")
+            self.btn_start_cf.setText("🛑 Cloudflare Durdur")
             
             self.cf_reader = TunnelReader(self.cf_process)
             self.cf_reader.url_found.connect(self._on_ssh_url_found)
@@ -4427,6 +4359,6 @@ class MainWindow(QMainWindow):
         except Exception as e:
             self.txt_broadcast_log.append(f"HATA: {e}")
             self.btn_start_cf.setEnabled(True)
-            self.btn_start_cf.setText("☁️ Cloudflare Tunnel ile Başlat")
-            QMessageBox.warning(self, "Cloudflare Hatasıı", f"Tünel başlatılamadı: {e}")
+            self.btn_start_cf.setText("☁️ Cloudflare Tunnel Başlat (İnternete Aç)")
+            QMessageBox.warning(self, "Cloudflare Hatası", f"Tünel başlatılamadı: {e}")
 

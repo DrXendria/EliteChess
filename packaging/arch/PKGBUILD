@@ -1,6 +1,6 @@
 # Maintainer: Emir Cica
 pkgname=elite-chess
-pkgver=3.0.0
+pkgver=3.0.1
 pkgrel=1
 pkgdesc="FIDE Compliant Swiss Chess Tournament Manager"
 arch=('x86_64')
