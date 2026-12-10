@@ -34,6 +34,7 @@ def resource_path(relative_path):
     return os.path.join(bases[0] if bases else os.path.abspath("."), relative_path)
 
 class TournamentHandler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
     server_instance = None 
 
     def log_message(self, format, *args):

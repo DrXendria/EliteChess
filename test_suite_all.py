@@ -756,6 +756,19 @@ class TestFideComplianceAndFeatures(unittest.TestCase):
         # 6. Shared TPR half-up lookup check
         self.assertEqual(calculate_player_performance([2000, 2000], 1.5), 2193.0)
 
+        # 7. Cross-platform CloudflareDownloader spec resolution (Windows / Linux / macOS)
+        from main_window import CloudflareDownloader
+        w_url, w_bin, w_tgz = CloudflareDownloader.resolve_download_spec("Windows", "AMD64")
+        self.assertTrue(w_url.endswith("cloudflared-windows-amd64.exe") and w_bin == "cloudflared.exe" and not w_tgz)
+        l_url, l_bin, l_tgz = CloudflareDownloader.resolve_download_spec("Linux", "x86_64")
+        self.assertTrue(l_url.endswith("cloudflared-linux-amd64") and l_bin == "cloudflared" and not l_tgz)
+        la_url, _, _ = CloudflareDownloader.resolve_download_spec("Linux", "aarch64")
+        self.assertTrue(la_url.endswith("cloudflared-linux-arm64"))
+        ma_url, ma_bin, ma_tgz = CloudflareDownloader.resolve_download_spec("Darwin", "arm64")
+        self.assertTrue(ma_url.endswith("cloudflared-darwin-arm64.tgz") and ma_bin == "cloudflared" and ma_tgz)
+        mx_url, mx_bin, mx_tgz = CloudflareDownloader.resolve_download_spec("Darwin", "x86_64")
+        self.assertTrue(mx_url.endswith("cloudflared-darwin-amd64.tgz") and mx_bin == "cloudflared" and mx_tgz)
+
 
 
 

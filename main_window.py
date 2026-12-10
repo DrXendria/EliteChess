@@ -37,116 +37,173 @@ from PyQt6.QtGui import QAction, QIcon, QFont, QKeySequence, QColor, QPixmap, QP
 
 
 class TunnelReader(QThread):
-
-    """Background thread to read tunnel process output and detect public URLs."""
-
+    """Background thread to read cloudflared output, wait for edge registration & DNS readiness, then emit URL."""
     url_found = pyqtSignal(str)
-
     log_received = pyqtSignal(str)
 
-    
-
     def __init__(self, process):
-
         super().__init__()
-
         self.process = process
-
         self._url_emitted = False
 
-        
+    def _wait_and_emit_ready(self, url: str):
+        import time, ssl, urllib.request
+        self.log_received.emit("<b>✓ Tünel kenar sunucuya bağlandı.</b> DNS ve erişim doğrulanıyor...")
+        # Wait 4s before first DNS query so OS resolver never caches premature NXDOMAIN
+        time.sleep(4)
+        ctx = ssl.create_default_context()
+        for attempt in range(6):
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "EliteChess/3.0.1"})
+                with urllib.request.urlopen(req, timeout=4, context=ctx) as resp:
+                    if resp.status < 500:
+                        self.log_received.emit("<b>✓ Canlı yayın linki doğrulandı ve erişime hazır!</b>")
+                        self.url_found.emit(url)
+                        return
+            except Exception:
+                pass
+            time.sleep(2)
+        # Emit even if local ISP/firewall blocks loopback hair-pinning (external phones can still reach it)
+        self.url_found.emit(url)
 
     def run(self):
-
-        import time
-
+        import threading
+        pending_url = None
         try:
-
             while True:
-
                 line = self.process.stdout.readline()
-
                 if not line:
-
                     break
 
-                
-
-                # Clean ANSI escape codes
-
                 clean_line = re.sub(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])', '', line).strip()
-
                 if not clean_line:
-
                     continue
-
-                    
 
                 self.log_received.emit(clean_line)
 
-                
-
-                # Skip if we already found a URL
-
                 if self._url_emitted:
-
                     continue
 
-                
-
-                if "https://" in clean_line:
-                    # Strict allowlist of real tunnel domains (never match registry.npmjs.org, docs, github, etc.)
+                if pending_url is None and "https://" in clean_line:
                     match = re.search(
                         r'(https://[a-zA-Z0-9._-]+\.(?:trycloudflare\.com|lhr\.life|localhost\.run|serveo\.net|ngrok-free\.app|ngrok\.io))',
                         clean_line
                     )
-
                     if match:
-                        url = match.group(1).rstrip('.,)')
-                        self.log_received.emit("<b>✓ Link Tespit Edildi.</b> Tünel hazırlanıyor...")
-                        time.sleep(3)  # Brief wait for tunnel stabilization
-                        self._url_emitted = True
-                        self.url_found.emit(url)
+                        pending_url = match.group(1).rstrip('.,)')
+                        self.log_received.emit("<b>✓ Link Tespit Edildi.</b> Cloudflare tünel bağlantısı kuruluyor...")
 
+                if pending_url and ("Registered tunnel connection" in clean_line or "trycloudflare.com" not in pending_url):
+                    self._url_emitted = True
+                    threading.Thread(
+                        target=self._wait_and_emit_ready,
+                        args=(pending_url,),
+                        daemon=True,
+                    ).start()
         except Exception:
-
             pass
-
 
 
 class CloudflareDownloader(QThread):
     finished = pyqtSignal(str)
+    progress = pyqtSignal(int)
     error = pyqtSignal(str)
 
+    @staticmethod
+    def resolve_download_spec(sys_name: str, arch: str) -> tuple[str, str, bool]:
+        """Return (download_url, binary_filename, is_tgz) for Windows, Linux, or macOS."""
+        s = (sys_name or "").lower()
+        a = (arch or "").lower()
+        base = "https://github.com/cloudflare/cloudflared/releases/latest/download"
+        if s == "windows":
+            if a in ("x86", "i386", "i686"):
+                return (f"{base}/cloudflared-windows-386.exe", "cloudflared.exe", False)
+            return (f"{base}/cloudflared-windows-amd64.exe", "cloudflared.exe", False)
+        if s == "linux":
+            if a in ("aarch64", "arm64"):
+                return (f"{base}/cloudflared-linux-arm64", "cloudflared", False)
+            if a.startswith("arm"):
+                return (f"{base}/cloudflared-linux-arm", "cloudflared", False)
+            return (f"{base}/cloudflared-linux-amd64", "cloudflared", False)
+        if s == "darwin":
+            if a in ("aarch64", "arm64"):
+                return (f"{base}/cloudflared-darwin-arm64.tgz", "cloudflared", True)
+            return (f"{base}/cloudflared-darwin-amd64.tgz", "cloudflared", True)
+        raise RuntimeError(f"Otomatik cloudflared indirme bu platformda desteklenmiyor: {sys_name} ({arch})")
+
     def run(self):
+        tmp_path = None
         try:
-            import platform, stat
-            sys_name = platform.system().lower()
-            arch = platform.machine().lower()
+            import platform, stat, ssl, tarfile
+            sys_name = platform.system()
+            arch = platform.machine()
+            url, bin_name, is_tgz = self.resolve_download_spec(sys_name, arch)
+
             bin_dir = os.path.join(os.path.expanduser("~"), "SCTM_Data", "bin")
             os.makedirs(bin_dir, exist_ok=True)
+            target = os.path.join(bin_dir, bin_name)
+            tmp_path = os.path.join(bin_dir, f"{bin_name}.download.tmp")
 
-            if sys_name == "windows":
-                url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
-                target = os.path.join(bin_dir, "cloudflared.exe")
-            elif sys_name == "linux":
-                if arch in ("aarch64", "arm64"):
-                    url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64"
-                else:
-                    url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
-                target = os.path.join(bin_dir, "cloudflared")
-            else:
-                raise RuntimeError(f"Otomatik cloudflared indirme bu platformda desteklenmiyor: {sys_name}")
+            # Use certifi bundle when available inside PyInstaller (prevents macOS/Windows SSL cert issues)
+            ssl_ctx = None
+            try:
+                import certifi
+                ssl_ctx = ssl.create_default_context(cafile=certifi.where())
+            except Exception:
+                ssl_ctx = ssl.create_default_context()
 
-            with urllib.request.urlopen(url, timeout=60) as response, open(target, 'wb') as out_file:
-                shutil.copyfileobj(response, out_file)
+            req = urllib.request.Request(url, headers={"User-Agent": "EliteChess/3.0.1"})
+            with urllib.request.urlopen(req, timeout=120, context=ssl_ctx) as response, open(tmp_path, "wb") as out_file:
+                total = int(response.headers.get("Content-Length") or 0)
+                downloaded = 0
+                last_pct = -1
+                while True:
+                    chunk = response.read(65536)
+                    if not chunk:
+                        break
+                    out_file.write(chunk)
+                    downloaded += len(chunk)
+                    if total > 0:
+                        pct = min(99, int(downloaded * 100 / total))
+                        if pct != last_pct:
+                            last_pct = pct
+                            self.progress.emit(pct)
+
+            if is_tgz:
+                extracted_tmp = os.path.join(bin_dir, f"{bin_name}.extract.tmp")
+                with tarfile.open(tmp_path, "r:gz") as tf:
+                    member = next((m for m in tf.getmembers() if m.isfile() and os.path.basename(m.name) == "cloudflared"), None)
+                    if not member:
+                        raise RuntimeError("macOS cloudflared arşivi içinde çalıştırılabilir dosya bulunamadı.")
+                    src = tf.extractfile(member)
+                    with open(extracted_tmp, "wb") as out_f:
+                        shutil.copyfileobj(src, out_f)
+                os.remove(tmp_path)
+                tmp_path = extracted_tmp
+
+            if os.path.getsize(tmp_path) < 1_000_000:
+                raise RuntimeError("İndirilen cloudflared dosyası eksik veya bozuk görünüyor.")
+
+            os.replace(tmp_path, target)
+            tmp_path = None
 
             if os.name != "nt":
                 st = os.stat(target)
                 os.chmod(target, st.st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
+                if sys_name.lower() == "darwin":
+                    try:
+                        subprocess.run(["xattr", "-d", "com.apple.quarantine", target], capture_output=True)
+                    except Exception:
+                        pass
 
+            self.progress.emit(100)
             self.finished.emit(target)
         except Exception as e:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except Exception:
+                    pass
             self.error.emit(str(e))
 
 
@@ -4245,8 +4302,10 @@ class MainWindow(QMainWindow):
             return
 
         if not self.server_thread:
-            QMessageBox.warning(self, "Uyarı", "Önce web sunucusunu başlatmalısınız!")
-            return
+            # Automatically start local web server so 1 click launches everything
+            self._toggle_server()
+            if not self.server_thread:
+                return
 
         port = getattr(self.server_thread, "port", 8080)
         target_url = f"http://127.0.0.1:{port}"
@@ -4254,7 +4313,11 @@ class MainWindow(QMainWindow):
 
         if os.name == 'nt':
             try:
-                subprocess.run(['taskkill', '/F', '/IM', 'cloudflared.exe', '/T'], shell=True, capture_output=True)
+                subprocess.run(
+                    ['taskkill', '/F', '/IM', 'cloudflared.exe', '/T'],
+                    capture_output=True,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
             except Exception:
                 pass
 
@@ -4272,31 +4335,25 @@ class MainWindow(QMainWindow):
         ]
 
         for local_exe in possible_paths:
-            if os.path.isfile(local_exe):
+            if os.path.isfile(local_exe) and os.path.getsize(local_exe) >= 1_000_000:
                 self._run_cloudflare_process([local_exe] + cf_args)
                 return
 
-        reply = QMessageBox.question(
-            self,
-            "Cloudflare Tunnel İndir",
-            "Resmi cloudflared aracı sistemde bulunamadı.\n"
-            f"Otomatik olarak indirilsin mi?\n({user_bin})",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-        )
-        if reply == QMessageBox.StandardButton.Yes:
-            self.btn_start_cf.setEnabled(False)
-            self.btn_start_cf.setText("⏳ Resmi cloudflared indiriliyor...")
-            self.txt_broadcast_log.append("Resmi Cloudflare Tunnel (cloudflared) GitHub'dan indiriliyor...")
-            self.cf_dl = CloudflareDownloader()
-            self.cf_dl.finished.connect(
-                lambda path: (
-                    self.btn_start_cf.setEnabled(True),
-                    self.txt_broadcast_log.append(f"✓ İndirildi: {path}"),
-                    self._run_cloudflare_process([path] + cf_args),
-                )
+        # Automatically download official cloudflared for Windows / Linux / macOS on first run
+        self.btn_start_cf.setEnabled(False)
+        self.btn_start_cf.setText("cloudflared indiriliyor (%0)...")
+        self.txt_broadcast_log.append(f"Resmi Cloudflare Tunnel (cloudflared) otomatik indiriliyor → {user_bin}")
+        self.cf_dl = CloudflareDownloader()
+        self.cf_dl.progress.connect(lambda pct: self.btn_start_cf.setText(f"cloudflared indiriliyor (%{pct})..."))
+        self.cf_dl.finished.connect(
+            lambda path: (
+                self.btn_start_cf.setEnabled(True),
+                self.txt_broadcast_log.append(f"<b>✓ Kurulum tamamlandı:</b> {path}"),
+                self._run_cloudflare_process([path] + cf_args),
             )
-            self.cf_dl.error.connect(self._on_download_error)
-            self.cf_dl.start()
+        )
+        self.cf_dl.error.connect(self._on_download_error)
+        self.cf_dl.start()
 
     def _update_broadcast_qr(self, url: str):
         self._active_broadcast_url = url
@@ -4346,24 +4403,18 @@ class MainWindow(QMainWindow):
         try:
             self.txt_broadcast_log.append(f"Cloudflare komutu çalıştırılıyor: {' '.join(cmd_list)}")
 
+            popen_kwargs = dict(
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                shell=False,
+            )
             if os.name == 'nt':
-                cmd_str = " ".join(f'"{c}"' if " " in c else c for c in cmd_list)
-                self.cf_process = subprocess.Popen(
-                    cmd_str,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    shell=True,
-                    creationflags=subprocess.CREATE_NO_WINDOW
-                )
-            else:
-                self.cf_process = subprocess.Popen(
-                    cmd_list,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    shell=False
-                )
+                popen_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+
+            self.cf_process = subprocess.Popen(cmd_list, **popen_kwargs)
             self.btn_start_cf.setText("Cloudflare Durdur")
             
             self.cf_reader = TunnelReader(self.cf_process)
