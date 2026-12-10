@@ -19,19 +19,20 @@ import urllib.request
 import re
 import json
 import uuid
+import webbrowser
 
 from PyQt6.QtWidgets import (
     QMainWindow, QTabWidget, QWidget, QVBoxLayout, QHBoxLayout,
     QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
     QPushButton, QLabel, QComboBox, QStatusBar, QMenuBar, QMenu,
     QFileDialog, QMessageBox, QToolBar, QLineEdit, QGroupBox,
-    QFormLayout, QApplication, QSpinBox, QCheckBox, QTextEdit, QStyle,
+    QFormLayout, QApplication, QSpinBox, QCheckBox, QTextEdit, QTextBrowser, QStyle,
     QFrame, QScrollArea, QProgressBar, QGridLayout, QSizePolicy
 )
 
-from PyQt6.QtCore import Qt, QSize, QTimer, QThread, pyqtSignal, QSettings
+from PyQt6.QtCore import Qt, QSize, QTimer, QThread, pyqtSignal, QSettings, QUrl
 
-from PyQt6.QtGui import QAction, QIcon, QFont, QKeySequence, QColor, QPixmap, QPainter
+from PyQt6.QtGui import QAction, QIcon, QFont, QKeySequence, QColor, QPixmap, QPainter, QDesktopServices
 
 
 
@@ -3837,15 +3838,22 @@ class MainWindow(QMainWindow):
 
 
 
+        self._local_broadcast_url = ""
+        self._public_broadcast_url = ""
+
         self.lbl_local_url = QLabel("-")
+        self.lbl_local_url.setTextFormat(Qt.TextFormat.RichText)
         self.lbl_local_url.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse | Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.lbl_local_url.setOpenExternalLinks(True)
+        self.lbl_local_url.setOpenExternalLinks(False)
+        self.lbl_local_url.linkActivated.connect(self._open_url_in_browser)
         status_layout.addRow("Yerel Ağ Linki:", self.lbl_local_url)
 
         self.lbl_ngrok_url = QLabel("-")
+        self.lbl_ngrok_url.setTextFormat(Qt.TextFormat.RichText)
         self.lbl_ngrok_url.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse | Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.lbl_ngrok_url.setOpenExternalLinks(True)
-        self.lbl_ngrok_url.setStyleSheet("color: #2563eb; font-weight: bold;")
+        self.lbl_ngrok_url.setOpenExternalLinks(False)
+        self.lbl_ngrok_url.linkActivated.connect(self._open_url_in_browser)
+        self.lbl_ngrok_url.setStyleSheet("color: #60a5fa; font-weight: bold;")
         status_layout.addRow("İnternet Linki:", self.lbl_ngrok_url)
 
 
@@ -3872,11 +3880,20 @@ class MainWindow(QMainWindow):
 
 
 
+        link_btn_row = QHBoxLayout()
+        link_btn_row.setSpacing(8)
+        self.btn_open_link = QPushButton("🌐 Tarayıcıda Aç")
+        self.btn_open_link.setProperty("secondary", True)
+        self.btn_open_link.setEnabled(False)
+        self.btn_open_link.clicked.connect(self._open_active_broadcast_link)
+        link_btn_row.addWidget(self.btn_open_link)
+
         self.btn_copy_link = QPushButton("🔗 Linki Kopyala")
         self.btn_copy_link.setProperty("secondary", True)
         self.btn_copy_link.setEnabled(False)
         self.btn_copy_link.clicked.connect(self._copy_broadcast_link)
-        ctrl_layout.addWidget(self.btn_copy_link)
+        link_btn_row.addWidget(self.btn_copy_link)
+        ctrl_layout.addLayout(link_btn_row)
 
 
 
@@ -3967,13 +3984,13 @@ class MainWindow(QMainWindow):
 
         log_layout = QVBoxLayout(log_group)
 
-        self.txt_broadcast_log = QTextEdit()
-
+        self.txt_broadcast_log = QTextBrowser()
         self.txt_broadcast_log.setReadOnly(True)
-
+        self.txt_broadcast_log.setOpenExternalLinks(False)
+        self.txt_broadcast_log.setOpenLinks(False)
+        self.txt_broadcast_log.anchorClicked.connect(lambda qurl: self._open_url_in_browser(qurl.toString()))
         self.txt_broadcast_log.setFixedHeight(100)
-
-        self.txt_broadcast_log.setStyleSheet("font-family: Consolas; font-size: 10px; background: #000; color: #0f0;")
+        self.txt_broadcast_log.setStyleSheet("font-family: Consolas, monospace; font-size: 11px; background: #090a0c; color: #22c55e;")
 
         log_layout.addWidget(self.txt_broadcast_log)
 
@@ -4018,7 +4035,8 @@ class MainWindow(QMainWindow):
                 local_ip = socket.gethostbyname(hostname)
 
                 local_url = f"http://{local_ip}:8080"
-                self.lbl_local_url.setText(f'<a href="{local_url}" style="color: #2563eb;">{local_url}</a>')
+                self._local_broadcast_url = local_url
+                self.lbl_local_url.setText(f'<a href="{local_url}" style="color: #60a5fa;">{local_url}</a>')
                 self._update_broadcast_qr(local_url)
 
                 
@@ -4030,6 +4048,7 @@ class MainWindow(QMainWindow):
                 self.btn_toggle_server.setText("🛑 Web Sunucusunu Durdur")
 
                 self.btn_copy_link.setEnabled(True)
+                self.btn_open_link.setEnabled(True)
                 self.status_bar.showMessage("Web sunucusu başlatıldı.", 3000)
                 self._update_ui()
 
@@ -4047,11 +4066,13 @@ class MainWindow(QMainWindow):
 
             self.lbl_server_status.setStyleSheet("color: red; font-weight: bold;")
 
+            self._local_broadcast_url = ""
             self.lbl_local_url.setText("-")
 
             self.btn_toggle_server.setText("🌐 Web Sunucusunu Başlat")
 
-            self.btn_copy_link.setEnabled(False)
+            self.btn_copy_link.setEnabled(bool(self._public_broadcast_url))
+            self.btn_open_link.setEnabled(bool(self._public_broadcast_url))
             self.status_bar.showMessage("Web sunucusu durduruldu.", 3000)
             self._update_ui()
 
@@ -4096,17 +4117,15 @@ class MainWindow(QMainWindow):
 
 
     def _update_ngrok_status(self):
-
         url = self._get_ngrok_url()
-
         if url:
-
-            self.lbl_ngrok_url.setText(url)
-
+            self._public_broadcast_url = url
+            self.lbl_ngrok_url.setText(f'<a href="{url}" style="color: #60a5fa;">{url}</a>')
             self.btn_start_ngrok.setText("✅ ngrok Çalışıyor")
-
+            self.btn_copy_link.setEnabled(True)
+            self.btn_open_link.setEnabled(True)
+            self._update_broadcast_qr(url)
             self.ngrok_timer.stop()
-
             self.status_bar.showMessage(f"İnternet yayını aktif: {url}", 5000)
 
 
@@ -4133,21 +4152,52 @@ class MainWindow(QMainWindow):
 
 
 
+    def _open_url_in_browser(self, url: str):
+        """Open URL reliably in system browser, stripping PyInstaller's LD_LIBRARY_PATH on Linux."""
+        url = (url or "").strip()
+        if not (url.startswith("http://") or url.startswith("https://")):
+            return
+        try:
+            if sys.platform.startswith("linux"):
+                clean_env = os.environ.copy()
+                orig_ld = clean_env.pop("LD_LIBRARY_PATH_ORIG", None)
+                if orig_ld is not None:
+                    clean_env["LD_LIBRARY_PATH"] = orig_ld
+                else:
+                    clean_env.pop("LD_LIBRARY_PATH", None)
+                for var in ("QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH", "PYTHONHOME", "PYTHONPATH"):
+                    clean_env.pop(var, None)
+                xdg = shutil.which("xdg-open")
+                if xdg:
+                    subprocess.Popen(
+                        [xdg, url],
+                        env=clean_env,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                    return
+            if not QDesktopServices.openUrl(QUrl(url)):
+                webbrowser.open(url)
+        except Exception:
+            try:
+                webbrowser.open(url)
+            except Exception:
+                pass
+
+    def _get_active_broadcast_url(self) -> str:
+        return self._public_broadcast_url or self._local_broadcast_url or getattr(self, "_active_broadcast_url", "")
+
+    def _open_active_broadcast_link(self):
+        url = self._get_active_broadcast_url()
+        if url:
+            self._open_url_in_browser(url)
+
     def _copy_broadcast_link(self):
-
-        url = self.lbl_ngrok_url.text()
-
-        if url == "-":
-
-            url = self.lbl_local_url.text()
-
-        
-
-        if url != "-":
-
+        url = self._get_active_broadcast_url()
+        if url:
             QApplication.clipboard().setText(url)
-
-            self.status_bar.showMessage("Link kopyalandı!", 2000)
+            self.status_bar.showMessage(f"Link kopyalandı: {url}", 2500)
 
 
 
@@ -4160,6 +4210,7 @@ class MainWindow(QMainWindow):
                 if os.name == 'nt':
                     subprocess.run(['taskkill', '/F', '/T', '/PID', str(self.ssh_process.pid)], shell=True, capture_output=True)
             self.ssh_process = None
+            self._public_broadcast_url = ""
             self.lbl_ngrok_url.setText("-")
             self.btn_start_ssh.setText("⚡ localhost.run ile Başlat (Alternatif)")
             self.btn_start_cf.setEnabled(True)
@@ -4197,11 +4248,10 @@ class MainWindow(QMainWindow):
 
     def _on_ssh_url_found(self, url):
 
+        self._public_broadcast_url = url
         self.txt_broadcast_log.append(f"<b>✓ Link Tespit Edildi:</b> <a href='{url}'>{url}</a>")
 
-        self.lbl_ngrok_url.setText(f'<a href="{url}" style="color: #2563eb;">{url}</a>')
-
-        self.lbl_ngrok_url.setOpenExternalLinks(True)
+        self.lbl_ngrok_url.setText(f'<a href="{url}" style="color: #60a5fa;">{url}</a>')
 
         self.btn_start_ssh.setText("✅ Hızlı Yayın Aktif")
 
@@ -4210,6 +4260,7 @@ class MainWindow(QMainWindow):
         self.status_bar.showMessage(f"Hızlı yayın aktif: {url}", 5000)
 
         self.btn_copy_link.setEnabled(True)
+        self.btn_open_link.setEnabled(True)
         self._update_broadcast_qr(url)
 
         
@@ -4241,6 +4292,7 @@ class MainWindow(QMainWindow):
                 if os.name == 'nt':
                     subprocess.run(['taskkill', '/F', '/T', '/PID', str(self.cf_process.pid)], shell=True, capture_output=True)
             self.cf_process = None
+            self._public_broadcast_url = ""
             self.lbl_ngrok_url.setText("-")
             self.btn_start_cf.setText("☁️ Cloudflare Tunnel ile Başlat (Önerilen)")
             self.btn_start_ssh.setEnabled(True)
