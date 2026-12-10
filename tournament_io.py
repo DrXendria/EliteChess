@@ -618,8 +618,8 @@ def build_pdf_html(
             for m in rnd.matches:
                 wp = tournament.get_player_by_id(m.white_id)
                 bp = tournament.get_player_by_id(m.black_id) if m.black_id != "BYE" else None
-                ws = tournament.get_player_score(m.white_id)
-                bs = tournament.get_player_score(m.black_id) if bp else 0.0
+                ws = tournament.get_player_score_after_round(m.white_id, r_num - 1)
+                bs = tournament.get_player_score_after_round(m.black_id, r_num - 1) if bp else 0.0
                 res_txt = m.result.value if m.result.is_decided else "   -   "
                 rows.append(
                     f"<tr><td class='num'><b>{m.board}</b></td>"

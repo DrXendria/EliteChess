@@ -407,10 +407,8 @@ class PairingTable(QTableWidget):
         scores = {p.id: 0.0 for p in tournament.players}
 
         for r in tournament.rounds:
-
             if r.round_number >= rnd.round_number:
-
-                break
+                continue
 
             for m in r.matches:
 
@@ -539,10 +537,15 @@ class PairingTable(QTableWidget):
             # Result combo
 
             if match.is_bye:
-
-                match.result = MatchResult.BYE # Ensure it's set
-
-                item = QTableWidgetItem("1 - 0 (Bye) ✅")
+                if match.result == MatchResult.NONE:
+                    match.result = MatchResult.BYE
+                if match.result == MatchResult.HALF_POINT_BYE:
+                    bye_txt = "½ - 0 (½ Bye) ✅"
+                elif match.result == MatchResult.ZERO_POINT_BYE:
+                    bye_txt = "0 - 0 (0 Bye)"
+                else:
+                    bye_txt = "1 - 0 (Bye) ✅"
+                item = QTableWidgetItem(bye_txt)
 
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
 
@@ -1149,70 +1152,38 @@ class CrossTableWidget(QTableWidget):
 
                 match_text = "—"
 
-                if r <= len(tournament.rounds):
-
-                    rnd = tournament.rounds[r-1]
-
+                rnd = next((x for x in tournament.rounds if x.round_number == r), None)
+                if rnd:
                     for m in rnd.matches:
-
                         if m.white_id == p.id:
-
                             if m.is_bye:
-
                                 if m.result == MatchResult.HALF_POINT_BYE:
-
                                     match_text = "½ BYE"
-
                                 elif m.result == MatchResult.ZERO_POINT_BYE:
-
                                     match_text = "-0"
-
                                 else:
-
                                     match_text = "+1 BYE"
-
                             else:
-
                                 opp_no = player_to_rank.get(m.black_id, "?")
-
-                                res = ""
-
+                                res = "*"
                                 if m.result == MatchResult.WHITE_WIN: res = "1"
-
                                 elif m.result == MatchResult.DRAW: res = "½"
-
                                 elif m.result == MatchResult.BLACK_WIN: res = "0"
-
                                 elif m.result == MatchResult.BLACK_FORFEIT: res = "+ (f)"
-
                                 elif m.result == MatchResult.WHITE_FORFEIT: res = "- (f)"
-
                                 elif m.result == MatchResult.DOUBLE_FORFEIT: res = "- (f)"
-
                                 match_text = f"{opp_no}w{res}"
-
                             break
-
                         elif m.black_id == p.id:
-
                             opp_no = player_to_rank.get(m.white_id, "?")
-
-                            res = ""
-
+                            res = "*"
                             if m.result == MatchResult.BLACK_WIN: res = "1"
-
                             elif m.result == MatchResult.DRAW: res = "½"
-
                             elif m.result == MatchResult.WHITE_WIN: res = "0"
-
                             elif m.result == MatchResult.WHITE_FORFEIT: res = "+ (f)"
-
                             elif m.result == MatchResult.BLACK_FORFEIT: res = "- (f)"
-
                             elif m.result == MatchResult.DOUBLE_FORFEIT: res = "- (f)"
-
                             match_text = f"{opp_no}b{res}"
-
                             break
 
                 item = QTableWidgetItem(match_text)

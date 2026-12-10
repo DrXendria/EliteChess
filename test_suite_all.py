@@ -668,6 +668,95 @@ class TestFideComplianceAndFeatures(unittest.TestCase):
         self.assertAlmostEqual(by_id["p5"]["tiebreaks"][TieBreakType.BUCHHOLZ], 1.0)
         self.assertEqual(st2[0]["player"].id, "p1")
 
+    def test_full_fide_audit_regressions(self):
+        """Verify all fixes from full FIDE / Swiss-Manager / Chess-Results calculation audit."""
+        from PyQt6.QtWidgets import QApplication
+        from main_window import PairingTable
+        from dialogs import PlayerDetailsDialog
+        from tiebreak import calculate_tiebreaks, calculate_team_standings, calculate_player_performance
+        from tournament_io import build_pdf_html
+        from models import Team, TournamentType
+
+        app = QApplication.instance() or QApplication([])
+
+        # 1. PairingTable must preserve HALF_POINT_BYE and ZERO_POINT_BYE without clobbering to BYE
+        t = Tournament(name="Audit Test", num_rounds=4, tiebreak_order=[
+            TieBreakType.BUCHHOLZ_CUT1, TieBreakType.BUCHHOLZ,
+            TieBreakType.STANDARD_POINTS, TieBreakType.AVG_OPP_BUCHHOLZ,
+            TieBreakType.TOURNAMENT_PERFORMANCE,
+        ])
+        p1 = Player(id="a1", name="Ali", surname="A", rating=2000, is_registered=True)
+        p2 = Player(id="a2", name="Veli", surname="B", rating=1900, is_registered=True)
+        p3 = Player(id="a3", name="Can", surname="C", rating=1800, is_registered=True)
+        p4 = Player(id="a4", name="Efe", surname="D", rating=1700, is_registered=True)
+        t.players = [p1, p2, p3, p4]
+
+        r1 = Round(round_number=1, is_completed=True, matches=[
+            Match(board=1, white_id="a1", black_id="a2", result=MatchResult.WHITE_FORFEIT),   # a1 loses (-f), a2 wins (+f)
+            Match(board=2, white_id="a3", black_id="BYE", result=MatchResult.HALF_POINT_BYE), # 0.5
+            Match(board=3, white_id="a4", black_id="BYE", result=MatchResult.ZERO_POINT_BYE), # 0.0
+        ])
+        r2 = Round(round_number=2, is_completed=True, matches=[
+            Match(board=1, white_id="a2", black_id="a3", result=MatchResult.WHITE_WIN),
+            Match(board=2, white_id="a1", black_id="a4", result=MatchResult.BLACK_FORFEIT),   # a1 wins (+f), a4 loses (-f)
+        ])
+        t.rounds = [r1, r2]
+        t.current_round = 2
+
+        tbl = PairingTable()
+        tbl.load_round(t, r1)
+        self.assertEqual(r1.matches[1].result, MatchResult.HALF_POINT_BYE)
+        self.assertEqual(r1.matches[2].result, MatchResult.ZERO_POINT_BYE)
+
+        # 2. STD (Art.7.7) must count exact standard points (forfeit wins = 1.0, half-bye = 0.5, zero-bye = 0.0)
+        self.assertAlmostEqual(calculate_tiebreaks(t, "a1")[TieBreakType.STANDARD_POINTS], 1.0)
+        self.assertAlmostEqual(calculate_tiebreaks(t, "a2")[TieBreakType.STANDARD_POINTS], 2.0)
+        self.assertAlmostEqual(calculate_tiebreaks(t, "a3")[TieBreakType.STANDARD_POINTS], 0.5)
+        self.assertAlmostEqual(calculate_tiebreaks(t, "a4")[TieBreakType.STANDARD_POINTS], 0.0)
+
+        # 3. PlayerDetailsDialog forfeit signs must match white_score / black_score
+        dlg_w = PlayerDetailsDialog(p1, t)
+        self.assertEqual(dlg_w.history_table.item(0, 5).text(), "- (f)")  # R1 WHITE_FORFEIT -> White lost
+        self.assertEqual(dlg_w.history_table.item(1, 5).text(), "+ (f)")  # R2 BLACK_FORFEIT -> White won
+        dlg_b = PlayerDetailsDialog(p2, t)
+        self.assertEqual(dlg_b.history_table.item(0, 5).text(), "+ (f)")  # R1 WHITE_FORFEIT -> Black won
+
+        # 4. PDF pairings report must display pre-round score (entering R2: a2 had 1.0, a3 had 0.5)
+        pdf_r2 = build_pdf_html(t, report_type="pairings", round_number=2)
+        self.assertIn(">1.0<", pdf_r2)
+        self.assertIn(">0.5<", pdf_r2)
+
+        # 5. Team Buchholz BYE dummy capped at 1.0 * completed_rounds (50% of 2 MP/round)
+        tt = Tournament(name="Team BYE Cap", tournament_type=TournamentType.TEAM_SWISS, num_rounds=5)
+        tm_p = [Player(id=f"tp{i}", name=f"P{i}", surname="T", rating=1800, is_registered=True) for i in range(6)]
+        tt.players = tm_p
+        tt.teams = [
+            Team(id="t1", name="Team 1", player_ids=["tp0", "tp1"]),
+            Team(id="t2", name="Team 2", player_ids=["tp2", "tp3"]),
+            Team(id="t3", name="Team 3", player_ids=["tp4", "tp5"]),
+        ]
+        tr1 = Round(round_number=1, is_completed=True, matches=[
+            Match(board=1, white_id="tp0", black_id="tp2", result=MatchResult.WHITE_WIN),
+            Match(board=2, white_id="tp3", black_id="tp1", result=MatchResult.BLACK_WIN),
+            Match(board=3, white_id="tp4", black_id="BYE", result=MatchResult.BYE),
+            Match(board=4, white_id="tp5", black_id="BYE", result=MatchResult.BYE),
+        ])
+        tr2 = Round(round_number=2, is_completed=True, matches=[
+            Match(board=1, white_id="tp4", black_id="tp2", result=MatchResult.WHITE_WIN),
+            Match(board=2, white_id="tp3", black_id="tp5", result=MatchResult.BLACK_WIN),
+            Match(board=3, white_id="tp0", black_id="BYE", result=MatchResult.BYE),
+            Match(board=4, white_id="tp1", black_id="BYE", result=MatchResult.BYE),
+        ])
+        tt.rounds = [tr1, tr2]
+        tt.current_round = 2
+        ts = {x["team"].id: x for x in calculate_team_standings(tt)}
+        # t3 has 4.0 MP (R1 BYE + R2 beat t2 who has 0 MP): BYE dummy capped at 1.0*2 = 2.0 (NOT 4.0!)
+        self.assertAlmostEqual(ts["t3"]["team_buchholz"], 2.0)
+
+        # 6. Shared TPR half-up lookup check
+        self.assertEqual(calculate_player_performance([2000, 2000], 1.5), 2193.0)
+
+
 
 
 if __name__ == "__main__":

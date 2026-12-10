@@ -284,7 +284,10 @@ def _avg_opp_buchholz(t: Tournament, pid: str) -> float:
     if not opponents:
         return 0.0
     bh_scores = [_buchholz(t, opp_id) for opp_id, _, _ in opponents]
-    return round(sum(bh_scores) / len(bh_scores), 1) if bh_scores else 0.0
+    if not bh_scores:
+        return 0.0
+    avg = Decimal(str(sum(bh_scores))) / Decimal(str(len(bh_scores)))
+    return float(avg.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
 
 
 def _fore_buchholz(t: Tournament, pid: str) -> float:
@@ -634,28 +637,17 @@ def _rounds_elected_play(t: Tournament, pid: str) -> float:
 
 
 def _standard_points(t: Tournament, pid: str) -> float:
-    """STD (Art.7.7): Simplified — rounds scoring more than opponent + 0.5×draws."""
+    """STD (Art.7.7): Standard chess scoring (1 win/forfeit-win/full-bye, 0.5 draw/half-bye, 0 loss/zero-bye)."""
     std = 0.0
     for rnd in t.rounds:
         if not rnd.is_completed:
             continue
         for match in rnd.matches:
-            if match.is_bye and match.white_id == pid:
-                std += 1.0  # Bye = win equivalent
-                break
             if match.white_id == pid:
-                if match.result.is_played:
-                    if match.result == MatchResult.WHITE_WIN:
-                        std += 1.0
-                    elif match.result == MatchResult.DRAW:
-                        std += 0.5
+                std += match.result.white_score
                 break
             elif match.black_id == pid:
-                if match.result.is_played:
-                    if match.result == MatchResult.BLACK_WIN:
-                        std += 1.0
-                    elif match.result == MatchResult.DRAW:
-                        std += 0.5
+                std += match.result.black_score
                 break
     return std
 
@@ -698,23 +690,29 @@ def _avg_rating_opp_cut1(t: Tournament, pid: str) -> float:
     return _round_half_up(sum(ratings) / len(ratings))
 
 
+def calculate_player_performance(rated_opp_ratings: list[int], rated_score: float) -> float:
+    """Single source of truth for FIDE C.07 Art.10.2 / B.02 Tournament Performance Rating (TPR).
+    Uses official half-up rounding for both percentage lookup and final integer Rp.
+    """
+    if not rated_opp_ratings:
+        return 0.0
+    aro = sum(rated_opp_ratings) / len(rated_opp_ratings)
+    pct = float((Decimal(str(rated_score)) / Decimal(str(len(rated_opp_ratings)))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+    return _round_half_up(aro + _percentage_to_rd(pct))
+
+
 def _tournament_performance(t: Tournament, pid: str) -> float:
     """TPR (Art.10.2): ARO + RD(fractional score) with official half-up rounding."""
     opponents = t.get_player_opponents(pid)
     if not opponents:
         return 0.0
-    ratings, total_score, games = [], 0.0, 0
+    ratings, total_score = [], 0.0
     for opp_id, score_vs, _ in opponents:
         p = t.get_player_by_id(opp_id)
         if p and p.rating > 0:
             ratings.append(p.rating)
             total_score += score_vs
-            games += 1
-    if not ratings or games == 0:
-        return 0.0
-    aro = sum(ratings) / len(ratings)
-    percentage = total_score / games
-    return _round_half_up(aro + _percentage_to_rd(percentage))
+    return calculate_player_performance(ratings, total_score)
 
 
 def _rating_tiebreak(t: Tournament, pid: str) -> float:
@@ -791,6 +789,7 @@ def calculate_team_standings(tournament: Tournament) -> list[dict]:
     """Calculate team standings ordered by Match Points (2-1-0), Game Points, Team Buchholz."""
     mp_map = {tm.id: tournament.get_team_match_points(tm.id) for tm in tournament.teams}
     gp_map = {tm.id: tournament.get_team_game_points(tm.id) for tm in tournament.teams}
+    completed_rounds = sum(1 for r in tournament.rounds if r.is_completed)
 
     standings = []
     for tm in tournament.teams:
@@ -803,7 +802,8 @@ def calculate_team_standings(tournament: Tournament) -> list[dict]:
                 continue
             opp_tid = res[0]
             if opp_tid == "BYE":
-                team_bh += mp_map[tm.id]
+                # FIDE C.07 Art.16.4.2 for Team Swiss (draw = 1.0 MP per round)
+                team_bh += min(mp_map[tm.id], 1.0 * completed_rounds)
             elif opp_tid in mp_map:
                 team_bh += mp_map[opp_tid]
         standings.append({

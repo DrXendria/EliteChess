@@ -17,7 +17,7 @@ except ImportError:
         return DummySignal()
 
 from models import calculate_fide_rating_delta, get_fide_k_factor, MatchResult, TournamentType
-from tiebreak import calculate_all_standings, calculate_team_standings, _percentage_to_rd, _round_half_up
+from tiebreak import calculate_all_standings, calculate_team_standings, calculate_player_performance, _percentage_to_rd
 
 def resource_path(relative_path):
     """ Get absolute path to resource, works for dev and for PyInstaller """
@@ -415,6 +415,7 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
             <div class="tabs" role="tablist">
                 <button class="tab active" onclick="switchTab('standings')" id="tab-standings" role="tab">Sıralama</button>
                 <button class="tab" onclick="switchTab('pairings')" id="tab-pairings" role="tab">Eşlendirmeler</button>
+                <button class="tab" onclick="switchTab('crosstable')" id="tab-crosstable" role="tab">Çapraz Tablo</button>
                 <button class="tab" onclick="switchTab('teams')" id="tab-teams" role="tab" style="display:none;">Takımlar</button>
             </div>
             <div class="search-wrap">
@@ -442,6 +443,15 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
         <div id="content-pairings" style="display:none;">
             <div class="round-nav" id="round-nav"></div>
             <div id="pairings-list"></div>
+        </div>
+
+        <div id="content-crosstable" style="display:none;">
+            <div class="card">
+                <table>
+                    <thead><tr id="crosstable-head"></tr></thead>
+                    <tbody id="crosstable-body"></tbody>
+                </table>
+            </div>
         </div>
 
         <div id="content-teams" style="display:none;">
@@ -483,7 +493,7 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
 
         const I18N = {
             tr: {
-                live: "Canlı", standings: "Sıralama", pairings: "Eşlendirmeler", teams: "Takımlar",
+                live: "Canlı", standings: "Sıralama", pairings: "Eşlendirmeler", crosstable: "Çapraz Tablo", teams: "Takımlar",
                 player: "Sporcu", score: "Puan", team: "Takım", mp: "Maç P.", gp: "Masa P.",
                 round: "Tur", playersLabel: "Sporcu", doneMatches: "maç bitti", updated: "Güncellendi",
                 searchPh: "Sporcu, kulüp veya masa ara...", noMatch: "Aramanızla eşleşen kayıt bulunamadı.",
@@ -497,7 +507,7 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
                 tiebreaks: "Eşitlik Bozma", toggleBtn: "EN"
             },
             en: {
-                live: "Live", standings: "Standings", pairings: "Pairings", teams: "Teams",
+                live: "Live", standings: "Standings", pairings: "Pairings", crosstable: "Crosstable", teams: "Teams",
                 player: "Player", score: "Pts", team: "Team", mp: "Match Pts", gp: "Game Pts",
                 round: "Round", playersLabel: "Players", doneMatches: "games finished", updated: "Updated",
                 searchPh: "Search player, club, or board...", noMatch: "No matching entries found.",
@@ -537,6 +547,7 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
             document.getElementById('live-label').innerText = t('live');
             document.getElementById('tab-standings').innerText = t('standings');
             document.getElementById('tab-pairings').innerText = t('pairings');
+            document.getElementById('tab-crosstable').innerText = t('crosstable');
             document.getElementById('tab-teams').innerText = t('teams');
             document.getElementById('th-team').innerText = t('team');
             document.getElementById('th-mp').innerText = t('mp');
@@ -561,7 +572,7 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
 
         function switchTab(tab) {
             activeTab = tab;
-            ['standings', 'pairings', 'teams'].forEach(k => {
+            ['standings', 'pairings', 'crosstable', 'teams'].forEach(k => {
                 document.getElementById('tab-' + k).className = 'tab' + (tab === k ? ' active' : '');
                 document.getElementById('content-' + k).style.display = tab === k ? 'block' : 'none';
             });
@@ -631,27 +642,30 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
             const hasTeams = tournamentData.team_standings && tournamentData.team_standings.length > 0;
             document.getElementById('tab-teams').style.display = hasTeams ? '' : 'none';
 
-            // Standings header with top 2 tiebreaks
-            const tbKeys = (tournamentData.tiebreak_order || []).slice(0, 2);
+            // Standings header with Starting No., top 3 tiebreaks, and Rp (Chess-Results parity)
+            const tbKeys = (tournamentData.tiebreak_order || []).slice(0, 3);
             document.getElementById('standings-head').innerHTML = `
                 <th class="rank">#</th>
+                <th class="tb-col hide-sm">No.</th>
                 <th>${escHtml(t('player'))}</th>
                 <th style="text-align:center;">${escHtml(t('score'))}</th>
                 ${tbKeys.map(k => `<th class="tb-col hide-sm">${escHtml(k)}</th>`).join('')}
+                <th class="tb-col hide-sm">Rp</th>
             `;
 
             const filteredStandings = tournamentData.standings.filter(p => {
                 if (!q) return true;
-                return normTr(p.name).includes(q) || normTr(p.club).includes(q) || String(p.rank) === q;
+                return normTr(p.name).includes(q) || normTr(p.club).includes(q) || String(p.rank) === q || String(p.starting_no) === q;
             });
 
             if (filteredStandings.length === 0) {
                 document.getElementById('standings-body').innerHTML =
-                    `<tr><td colspan="${3 + tbKeys.length}" class="empty-state">${escHtml(t('noMatch'))}</td></tr>`;
+                    `<tr><td colspan="${5 + tbKeys.length}" class="empty-state">${escHtml(t('noMatch'))}</td></tr>`;
             } else {
                 document.getElementById('standings-body').innerHTML = filteredStandings.map(p => `
                     <tr class="clickable-row" data-pid="${escHtml(p.id)}">
                         <td class="rank">${rankBadge(p.rank)}</td>
+                        <td class="tb-col hide-sm">${p.starting_no || '—'}</td>
                         <td>
                             ${p.title ? `<span class="badge badge-title" style="margin-right:4px;">${escHtml(p.title)}</span>` : ''}
                             <b>${escHtml(p.name)}</b><br>
@@ -663,8 +677,55 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
                         </td>
                         <td class="score">${p.score.toFixed(1)}</td>
                         ${tbKeys.map(k => `<td class="tb-col hide-sm">${Number((p.tiebreaks || {})[k] || 0).toFixed(1)}</td>`).join('')}
+                        <td class="tb-col hide-sm">${p.perf ? p.perf : '—'}</td>
                     </tr>
                 `).join('');
+            }
+
+            // Cross-Table render (Chess-Results / Swiss-Manager style R1..Rn)
+            const totalRnds = tournamentData.num_rounds || (tournamentData.rounds ? tournamentData.rounds.length : 0);
+            const ctTbKeys = (tournamentData.tiebreak_order || []).slice(0, 2);
+            const rankById = {};
+            tournamentData.standings.forEach(p => { rankById[p.id] = p.rank; });
+            let ctHead = `<th class="rank">#</th><th class="tb-col hide-sm">No.</th><th>${escHtml(t('player'))}</th>`;
+            for (let r = 1; r <= totalRnds; r++) ctHead += `<th class="tb-col">R${r}</th>`;
+            ctHead += `<th style="text-align:center;">${escHtml(t('score'))}</th>` + ctTbKeys.map(k => `<th class="tb-col hide-sm">${escHtml(k)}</th>`).join('');
+            document.getElementById('crosstable-head').innerHTML = ctHead;
+
+            if (filteredStandings.length === 0) {
+                document.getElementById('crosstable-body').innerHTML =
+                    `<tr><td colspan="${4 + totalRnds + ctTbKeys.length}" class="empty-state">${escHtml(t('noMatch'))}</td></tr>`;
+            } else {
+                document.getElementById('crosstable-body').innerHTML = filteredStandings.map(p => {
+                    const mByRnd = {};
+                    (p.matches || []).forEach(m => { mByRnd[m.round] = m; });
+                    let cells = '';
+                    for (let r = 1; r <= totalRnds; r++) {
+                        const m = mByRnd[r];
+                        let txt = '—';
+                        if (m) {
+                            if (m.opponent === 'BYE') {
+                                txt = m.result;
+                            } else {
+                                const oppRk = rankById[m.opp_id] || '?';
+                                const colCh = m.color === 'W' ? 'w' : 'b';
+                                const resCh = m.result === '-' ? '*' : m.result.replace(' (H)', 'f');
+                                txt = `${oppRk}${colCh}${resCh}`;
+                            }
+                        }
+                        cells += `<td class="tb-col" style="white-space:nowrap;">${escHtml(txt)}</td>`;
+                    }
+                    return `
+                        <tr class="clickable-row" data-pid="${escHtml(p.id)}">
+                            <td class="rank">${rankBadge(p.rank)}</td>
+                            <td class="tb-col hide-sm">${p.starting_no || '—'}</td>
+                            <td style="white-space:nowrap;"><b>${escHtml(p.name)}</b></td>
+                            ${cells}
+                            <td class="score">${p.score.toFixed(1)}</td>
+                            ${ctTbKeys.map(k => `<td class="tb-col hide-sm">${Number((p.tiebreaks || {})[k] || 0).toFixed(1)}</td>`).join('')}
+                        </tr>
+                    `;
+                }).join('');
             }
 
             // Round Nav
@@ -714,12 +775,12 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
                                 <td style="width:42px; text-align:center;"><span class="board-pill">${m.board}</span></td>
                                 <td style="width:40%; cursor:pointer;" data-pid="${escHtml(m.white_id)}">
                                     <span class="piece-dot piece-w"></span><b class="player-link">${escHtml(m.white)}</b><br>
-                                    <small style="color:var(--text-muted); margin-left:18px;">${escHtml(m.white_rating > 0 ? m.white_rating : t('unrated'))}</small>
+                                    <small style="color:var(--text-muted); margin-left:18px;">#${m.white_no || '—'} • ${escHtml(m.white_rating > 0 ? m.white_rating : t('unrated'))} • <b>${Number(m.white_score || 0).toFixed(1)}</b></small>
                                 </td>
                                 <td style="text-align:center; width:78px;"><span class="res-pill ${pillCls}">${escHtml(resText)}</span></td>
                                 <td style="text-align:right; width:40%; ${!isBye ? 'cursor:pointer;' : ''}" ${!isBye ? `data-pid="${escHtml(m.black_id)}"` : ''}>
                                     <b class="${!isBye ? 'player-link' : ''}">${escHtml(m.black)}</b>${!isBye ? '<span class="piece-dot piece-b"></span>' : ''}<br>
-                                    <small style="color:var(--text-muted); margin-right:${!isBye ? '18px' : '0'};">${escHtml(m.black_rating > 0 ? m.black_rating : (isBye ? '—' : t('unrated')))}</small>
+                                    <small style="color:var(--text-muted); margin-right:${!isBye ? '18px' : '0'};">${!isBye ? `<b>${Number(m.black_score || 0).toFixed(1)}</b> • ${escHtml(m.black_rating > 0 ? m.black_rating : t('unrated'))} • #${m.black_no || '—'}` : '—'}</small>
                                 </td>
                             </tr>
                         `;
@@ -1061,19 +1122,15 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
                         "delta_val": match_delta
                     })
 
-            # Calculate TPR (FIDE C.07 Art. 10.2) with official half-up rounding
-            perf_rating = None
-            if rated_opp_ratings:
-                aro = sum(rated_opp_ratings) / len(rated_opp_ratings)
-                score_pct = rated_score / len(rated_opp_ratings)
-                dp = _percentage_to_rd(score_pct)
-                perf_rating = int(_round_half_up(aro + dp))
+            # Calculate TPR (FIDE C.07 Art. 10.2) via shared single source of truth
+            perf_rating = int(calculate_player_performance(rated_opp_ratings, rated_score)) if rated_opp_ratings else None
 
             live_rating = round(p.rating + total_delta, 1) if p.rating > 0 else None
 
             standings_json.append({
                 "id": p.id,
                 "rank": s["rank"],
+                "starting_no": t.get_player_pairing_number(p.id),
                 "name": p.full_name,
                 "title": p.display_title,
                 "rating": p.rating,
@@ -1111,10 +1168,14 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
                 matches_json.append({
                     "board": m.board,
                     "white_id": m.white_id,
+                    "white_no": t.get_player_pairing_number(m.white_id) if wp else 0,
+                    "white_score": t.get_player_score_after_round(m.white_id, r.round_number - 1) if wp else 0.0,
                     "white": wp.full_name if wp else m.white_id,
                     "white_rating": wp.rating if wp else 0,
                     "white_rating_str": str(wp.rating) if wp and wp.rating > 0 else "UKD'siz",
                     "black_id": m.black_id,
+                    "black_no": t.get_player_pairing_number(m.black_id) if bp else 0,
+                    "black_score": t.get_player_score_after_round(m.black_id, r.round_number - 1) if bp else 0.0,
                     "black": bp.full_name if bp else "BYE",
                     "black_rating": bp.rating if bp else 0,
                     "black_rating_str": str(bp.rating) if bp and bp.rating > 0 else ("—" if m.black_id == "BYE" else "UKD'siz"),

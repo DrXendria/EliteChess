@@ -947,27 +947,80 @@ class PlayerDetailsDialog(QDialog):
         self._init_ui()
 
     def _init_ui(self):
+        from models import calculate_fide_rating_delta, get_fide_k_factor, MatchResult
+        from tiebreak import calculate_all_standings, calculate_player_performance
+
         layout = QVBoxLayout(self)
 
+        # Compute FIDE standings, live rating delta & TPR via shared single source of truth
+        standings = calculate_all_standings(self.tournament)
+        my_entry = next((s for s in standings if s["player"].id == self.player.id), None)
+        my_rank = my_entry["rank"] if my_entry else "—"
+        my_score = my_entry["score"] if my_entry else self.tournament.get_player_score(self.player.id)
+        my_tbs = my_entry["tiebreaks"] if my_entry else {}
+
+        rated_opps = []
+        rated_score = 0.0
+        total_delta = 0.0
+        self._match_deltas = {}
+        for rnd in self.tournament.rounds:
+            for m in rnd.matches:
+                if m.white_id != self.player.id and m.black_id != self.player.id:
+                    continue
+                if m.result.is_decided and m.result.is_played and not m.is_bye:
+                    is_w = (m.white_id == self.player.id)
+                    opp = self.tournament.get_player_by_id(m.black_id if is_w else m.white_id)
+                    if opp and opp.rating > 0:
+                        sc = m.result.white_score if is_w else m.result.black_score
+                        rated_opps.append(opp.rating)
+                        rated_score += sc
+                        if self.player.rating > 0:
+                            d = calculate_fide_rating_delta(self.player, opp.rating, sc)
+                            total_delta += d
+                            self._match_deltas[(rnd.round_number, m.board)] = d
+                break
+
+        perf_val = int(calculate_player_performance(rated_opps, rated_score)) if rated_opps else None
+        k_val = get_fide_k_factor(self.player) if self.player.rating > 0 else None
+        live_rtg = round(self.player.rating + total_delta, 1) if self.player.rating > 0 else None
+
         # Player Info Group
-        info_group = QGroupBox("Kişisel Bilgiler")
+        info_group = QGroupBox("Kişisel Bilgiler & FIDE Performans")
         info_layout = QGridLayout(info_group)
 
-        # Labels
         info_layout.addWidget(QLabel("<b>İsim Soyisim:</b>"), 0, 0)
         info_layout.addWidget(QLabel(self.player.full_name), 0, 1)
 
+        info_layout.addWidget(QLabel("<b>Sıra / Puan:</b>"), 0, 2)
+        info_layout.addWidget(QLabel(f"#{my_rank}  •  {my_score:.1f} puan"), 0, 3)
+
         info_layout.addWidget(QLabel("<b>Rating:</b>"), 1, 0)
-        info_layout.addWidget(QLabel(str(self.player.rating) if self.player.rating > 0 else "—"), 1, 1)
+        rtg_txt = f"{self.player.rating} (K={k_val})" if self.player.rating > 0 else "—"
+        info_layout.addWidget(QLabel(rtg_txt), 1, 1)
 
-        info_layout.addWidget(QLabel("<b>Ünvan:</b>"), 0, 2)
-        info_layout.addWidget(QLabel(self.player.display_title if self.player.display_title else "—"), 0, 3)
+        info_layout.addWidget(QLabel("<b>Canlı Rating (ΔR):</b>"), 1, 2)
+        if live_rtg is not None:
+            sign = "+" if total_delta > 0 else ""
+            live_txt = f"{live_rtg:.1f} ({sign}{total_delta:.1f})"
+        else:
+            live_txt = "—"
+        info_layout.addWidget(QLabel(live_txt), 1, 3)
 
-        info_layout.addWidget(QLabel("<b>FIDE ID:</b>"), 1, 2)
-        info_layout.addWidget(QLabel(self.player.fide_id if self.player.fide_id else "—"), 1, 3)
+        info_layout.addWidget(QLabel("<b>Ünvan / FIDE ID:</b>"), 2, 0)
+        id_parts = [x for x in (self.player.display_title, self.player.fide_id) if x]
+        info_layout.addWidget(QLabel(" • ".join(id_parts) if id_parts else "—"), 2, 1)
 
-        info_layout.addWidget(QLabel("<b>Kulüp:</b>"), 2, 0)
-        info_layout.addWidget(QLabel(self.player.club if self.player.club else "—"), 2, 1)
+        info_layout.addWidget(QLabel("<b>Performans (TPR):</b>"), 2, 2)
+        info_layout.addWidget(QLabel(str(perf_val) if perf_val is not None else "—"), 2, 3)
+
+        info_layout.addWidget(QLabel("<b>Kulüp:</b>"), 3, 0)
+        info_layout.addWidget(QLabel(self.player.club if self.player.club else "—"), 3, 1)
+
+        tb_str = "  |  ".join(f"{tb.value}: {my_tbs.get(tb, 0.0):.1f}" for tb in self.tournament.tiebreak_order)
+        info_layout.addWidget(QLabel("<b>Eşitlik Bozma:</b>"), 3, 2)
+        tb_lbl = QLabel(tb_str or "—")
+        tb_lbl.setWordWrap(True)
+        info_layout.addWidget(tb_lbl, 3, 3)
 
         layout.addWidget(info_group)
 
@@ -981,7 +1034,7 @@ class PlayerDetailsDialog(QDialog):
         self.history_table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.history_table.verticalHeader().setVisible(False)
 
-        columns = ["Tur", "Masa", "Renk", "Rakip", "Rakip Rtg", "Sonuç"]
+        columns = ["Tur", "Masa", "Renk", "Rakip", "Rakip Rtg", "Sonuç", "ΔR"]
         self.history_table.setColumnCount(len(columns))
         self.history_table.setHorizontalHeaderLabels(columns)
 
@@ -1040,7 +1093,7 @@ class PlayerDetailsDialog(QDialog):
             item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.history_table.setItem(row, 4, item)
 
-            # Sonuç
+            # Sonuç (strictly matching MatchResult.white_score / black_score)
             res_str = "—"
             from models import MatchResult
             if match.is_bye:
@@ -1051,8 +1104,8 @@ class PlayerDetailsDialog(QDialog):
                 if match.result == MatchResult.WHITE_WIN: res_str = "1 - 0" if is_white else "0 - 1"
                 elif match.result == MatchResult.BLACK_WIN: res_str = "0 - 1" if is_white else "1 - 0"
                 elif match.result == MatchResult.DRAW: res_str = "½ - ½"
-                elif match.result == MatchResult.WHITE_FORFEIT: res_str = "+ (f)" if is_white else "- (f)"
-                elif match.result == MatchResult.BLACK_FORFEIT: res_str = "- (f)" if is_white else "+ (f)"
+                elif match.result == MatchResult.WHITE_FORFEIT: res_str = "- (f)" if is_white else "+ (f)"
+                elif match.result == MatchResult.BLACK_FORFEIT: res_str = "+ (f)" if is_white else "- (f)"
                 elif match.result == MatchResult.DOUBLE_FORFEIT: res_str = "- (f)"
 
             item = QTableWidgetItem(res_str)
@@ -1062,8 +1115,15 @@ class PlayerDetailsDialog(QDialog):
             item.setFont(font)
             self.history_table.setItem(row, 5, item)
 
+            # Live ΔR
+            d_val = self._match_deltas.get((rnd_num, match.board))
+            d_txt = f"{'+' if d_val > 0 else ''}{d_val:.1f}" if d_val is not None else "—"
+            d_item = QTableWidgetItem(d_txt)
+            d_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.history_table.setItem(row, 6, d_item)
+
         self.history_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        for i in [0, 1, 2, 4, 5]:
+        for i in [0, 1, 2, 4, 5, 6]:
             self.history_table.horizontalHeader().setSectionResizeMode(i, QHeaderView.ResizeMode.ResizeToContents)
 
 class DashboardDialog(QDialog):
