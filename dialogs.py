@@ -1082,13 +1082,34 @@ class DashboardDialog(QDialog):
         from PyQt6.QtWidgets import QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QMessageBox
         layout = QVBoxLayout(self)
 
-        # Header
+        # Header with Elite Chess logo
+        from PyQt6.QtGui import QPixmap, QPainter, QPainterPath
+        header_row = QHBoxLayout()
+        header_row.setSpacing(10)
+        logo_lbl = QLabel()
+        logo_lbl.setFixedSize(34, 34)
+        pm = QPixmap(resource_path("resources/logo.png"))
+        if not pm.isNull():
+            scaled = pm.scaled(34, 34, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+            rounded = QPixmap(34, 34)
+            rounded.fill(Qt.GlobalColor.transparent)
+            p = QPainter(rounded)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            clip = QPainterPath()
+            clip.addRoundedRect(0, 0, 34, 34, 8, 8)
+            p.setClipPath(clip)
+            p.drawPixmap(0, 0, scaled)
+            p.end()
+            logo_lbl.setPixmap(rounded)
+        header_row.addWidget(logo_lbl)
+
         header = QLabel("Kayıtlı Turnuvalar")
         font = header.font()
         font.setPointSize(14)
         font.setBold(True)
         header.setFont(font)
-        layout.addWidget(header)
+        header_row.addWidget(header, 1)
+        layout.addLayout(header_row)
 
         # Table
         self.table = QTableWidget()

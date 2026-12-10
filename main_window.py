@@ -32,7 +32,7 @@ from PyQt6.QtWidgets import (
 
 from PyQt6.QtCore import Qt, QSize, QTimer, QThread, pyqtSignal, QSettings, QUrl
 
-from PyQt6.QtGui import QAction, QIcon, QFont, QKeySequence, QColor, QPixmap, QPainter, QDesktopServices
+from PyQt6.QtGui import QAction, QIcon, QFont, QKeySequence, QColor, QPixmap, QPainter, QPainterPath, QDesktopServices
 
 
 
@@ -1691,8 +1691,27 @@ class MainWindow(QMainWindow):
 
         # Brand Row
         brand_row = QHBoxLayout()
-        brand_row.setContentsMargins(4, 0, 0, 8)
-        self.sb_brand_lbl = QLabel("♟  Elite Chess")
+        brand_row.setContentsMargins(2, 0, 0, 8)
+        brand_row.setSpacing(8)
+
+        self.sb_logo_lbl = QLabel()
+        self.sb_logo_lbl.setFixedSize(28, 28)
+        logo_pm = QPixmap(resource_path("resources/logo.png"))
+        if not logo_pm.isNull():
+            scaled = logo_pm.scaled(28, 28, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+            rounded = QPixmap(28, 28)
+            rounded.fill(Qt.GlobalColor.transparent)
+            p = QPainter(rounded)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            clip = QPainterPath()
+            clip.addRoundedRect(0, 0, 28, 28, 7, 7)
+            p.setClipPath(clip)
+            p.drawPixmap(0, 0, scaled)
+            p.end()
+            self.sb_logo_lbl.setPixmap(rounded)
+        brand_row.addWidget(self.sb_logo_lbl)
+
+        self.sb_brand_lbl = QLabel("Elite Chess")
         self.sb_brand_lbl.setStyleSheet("font-size: 15px; font-weight: 700; letter-spacing: -0.2px;")
         brand_row.addWidget(self.sb_brand_lbl, 1)
 
@@ -1799,6 +1818,11 @@ class MainWindow(QMainWindow):
         self.tb_btn_save.clicked.connect(self._save_tournament)
         tb_layout.addWidget(self.tb_btn_save)
 
+        self.tb_btn_save_as = QPushButton("Farklı Kaydet")
+        self.tb_btn_save_as.setProperty("ghost", True)
+        self.tb_btn_save_as.clicked.connect(self._save_tournament_as)
+        tb_layout.addWidget(self.tb_btn_save_as)
+
         self.tb_btn_add_p = QPushButton("+ Oyuncu")
         self.tb_btn_add_p.setProperty("ghost", True)
         self.tb_btn_add_p.clicked.connect(self._add_player)
@@ -1864,6 +1888,7 @@ class MainWindow(QMainWindow):
         compact = self._sidebar_user_collapsed or (self.width() < 960)
         self._sidebar_compact = compact
         self.sidebar.setFixedWidth(62 if compact else 216)
+        self.sb_logo_lbl.setVisible(not compact)
         self.sb_brand_lbl.setVisible(not compact)
         self.sb_tournament_lbl.setVisible(not compact)
         self.sb_btn_theme.setVisible(not compact)
@@ -1871,8 +1896,8 @@ class MainWindow(QMainWindow):
         self._update_sidebar_labels()
 
         # Compact TopBar buttons on narrow windows so nothing ever clips
-        narrow = self.width() < 920
-        for b in (self.tb_btn_new, self.tb_btn_open, self.tb_btn_import):
+        narrow = self.width() < 980
+        for b in (self.tb_btn_new, self.tb_btn_open, self.tb_btn_save_as, self.tb_btn_import):
             b.setVisible(not narrow)
 
     def _update_sidebar_labels(self):
