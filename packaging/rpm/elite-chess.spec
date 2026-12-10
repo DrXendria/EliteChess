@@ -1,5 +1,5 @@
 Name:           elite-chess
-Version:        2.0.0
+Version:        3.0.0
 Release:        1%{?dist}
 Summary:        Elite Chess Tournament Manager
 License:        GPL-3.0-or-later

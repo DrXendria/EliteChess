@@ -2656,7 +2656,7 @@ class MainWindow(QMainWindow):
     def _show_about(self):
         QMessageBox.about(self, "Elite Chess Hakkında",
             "<h3>Elite Chess Tournament Manager</h3>"
-            "<p>Version 1.0.0</p>"
+            "<p>Version 3.0.0</p>"
             "<p>Profesyonel satranç turnuva yönetimi ve canlı yayın sistemi.</p>"
             "<hr>"
             "<p><b>Designed & Developed by Emir Cica</b></p>")

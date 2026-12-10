@@ -20,7 +20,7 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName("Elite Chess Tournament Manager")
     app.setOrganizationName("Elite Chess")
-    app.setApplicationVersion("1.0.0")
+    app.setApplicationVersion("3.0.0")
 
     window = MainWindow()
     window.show()
