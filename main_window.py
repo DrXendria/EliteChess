@@ -21,17 +21,17 @@ import json
 import uuid
 
 from PyQt6.QtWidgets import (
-
     QMainWindow, QTabWidget, QWidget, QVBoxLayout, QHBoxLayout,
     QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
     QPushButton, QLabel, QComboBox, QStatusBar, QMenuBar, QMenu,
     QFileDialog, QMessageBox, QToolBar, QLineEdit, QGroupBox,
-    QFormLayout, QApplication, QSpinBox, QCheckBox, QTextEdit, QStyle
+    QFormLayout, QApplication, QSpinBox, QCheckBox, QTextEdit, QStyle,
+    QFrame, QScrollArea, QProgressBar, QGridLayout, QSizePolicy
 )
 
-from PyQt6.QtCore import Qt, QSize, QTimer, QThread, pyqtSignal
+from PyQt6.QtCore import Qt, QSize, QTimer, QThread, pyqtSignal, QSettings
 
-from PyQt6.QtGui import QAction, QIcon, QFont, QKeySequence, QColor
+from PyQt6.QtGui import QAction, QIcon, QFont, QKeySequence, QColor, QPixmap, QPainter
 
 
 
@@ -1272,7 +1272,7 @@ class CrossTableWidget(QTableWidget):
 
 
 
-from ui_theme import AppTheme, get_stylesheet
+from ui_theme import AppTheme, get_stylesheet, detect_system_theme
 
 from database import init_db, save_tournament_to_db, load_tournament_from_db
 
@@ -1301,19 +1301,40 @@ def resource_path(relative_path):
     return os.path.join(base_path, relative_path)
 
 
-def get_app_icon(theme_names, standard_pixmap=None, local_svg=None) -> QIcon:
-    """Find the best available icon across Linux system themes, local SVG assets, and Qt standard pixmaps."""
+_ICON_TINT_COLOR = "#e4e6eb"
+
+
+def _tinted_svg_icon(svg_path: str, color_hex: str) -> QIcon:
+    """Render an SVG icon tinted cleanly to color_hex for consistent Light/Dark monochrome contrast."""
+    base_icon = QIcon(svg_path)
+    if base_icon.isNull():
+        return QIcon()
+    result = QIcon()
+    for sz in (16, 20, 24, 32):
+        pm = base_icon.pixmap(sz, sz)
+        if pm.isNull():
+            continue
+        tinted = QPixmap(pm.size())
+        tinted.setDevicePixelRatio(pm.devicePixelRatio())
+        tinted.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(tinted)
+        painter.drawPixmap(0, 0, pm)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+        painter.fillRect(tinted.rect(), QColor(color_hex))
+        painter.end()
+        result.addPixmap(tinted)
+    return result if not result.isNull() else base_icon
+
+
+def get_app_icon(theme_names, standard_pixmap=None, local_svg=None, color=None) -> QIcon:
+    """Prefer uniform bundled monochrome SVG icons first for consistent minimal styling,
+    tinted automatically to the active Light/Dark granite theme."""
     if isinstance(theme_names, str):
         theme_names = [theme_names]
 
-    # 1. Try system icon theme (FreeDesktop / KDE Breeze / GNOME Adwaita)
-    for name in theme_names:
-        if QIcon.hasThemeIcon(name):
-            icon = QIcon.fromTheme(name)
-            if not icon.isNull():
-                return icon
+    tint = color or _ICON_TINT_COLOR
 
-    # 2. Try bundled local SVG icon
+    # 1. Prefer bundled local vector SVG icons for uniform monochrome look
     svg_candidates = []
     if local_svg:
         svg_candidates.append(local_svg)
@@ -1323,7 +1344,14 @@ def get_app_icon(theme_names, standard_pixmap=None, local_svg=None) -> QIcon:
     for svg_file in svg_candidates:
         local_path = resource_path(os.path.join("resources", "icons", svg_file))
         if os.path.exists(local_path):
-            icon = QIcon(local_path)
+            icon = _tinted_svg_icon(local_path, tint)
+            if not icon.isNull():
+                return icon
+
+    # 2. Try system icon theme
+    for name in theme_names:
+        if QIcon.hasThemeIcon(name):
+            icon = QIcon.fromTheme(name)
             if not icon.isNull():
                 return icon
 
@@ -1335,9 +1363,6 @@ def get_app_icon(theme_names, standard_pixmap=None, local_svg=None) -> QIcon:
             if not icon.isNull():
                 return icon
 
-    # 4. Fallback to theme query
-    if theme_names:
-        return QIcon.fromTheme(theme_names[0])
     return QIcon()
 
 
@@ -1366,12 +1391,12 @@ class MainWindow(QMainWindow):
 
 
         self.setWindowTitle("Elite Chess Tournament Manager")
-
         self.setWindowIcon(QIcon(resource_path("resources/logo.png")))
-
-        self.setMinimumSize(1100, 700)
-
-        self.resize(1280, 800)
+        self.setMinimumSize(780, 560)
+        self.resize(1240, 780)
+        self._sidebar_mode = QSettings("EliteChess", "Settings").value("nav_mode", "sidebar") != "tabs"
+        self._sidebar_user_collapsed = False
+        self._sidebar_compact = False
 
 
 
@@ -1621,6 +1646,14 @@ class MainWindow(QMainWindow):
         en_act.triggered.connect(lambda: self._switch_language("en"))
         self.lang_menu.addAction(en_act)
 
+        nav_menu = view_menu.addMenu("Navigasyon Düzeni")
+        nav_side_act = QAction("Sol Kenar Çubuğu (Modern)", self)
+        nav_side_act.triggered.connect(lambda: self._set_navigation_mode(True))
+        nav_menu.addAction(nav_side_act)
+        nav_top_act = QAction("Üst Sekmeler (Klasik)", self)
+        nav_top_act.triggered.connect(lambda: self._set_navigation_mode(False))
+        nav_menu.addAction(nav_top_act)
+
         # Help
         self.help_menu = menubar.addMenu(tr("menu_help"))
         help_menu = self.help_menu
@@ -1636,177 +1669,417 @@ class MainWindow(QMainWindow):
 
 
     def _create_toolbar(self):
-        toolbar = QToolBar("Ana Araç Çubuğu")
-        toolbar.setMovable(False)
-        toolbar.setIconSize(QSize(20, 20))
-        self.addToolBar(toolbar)
+        # Replaced bulky legacy QToolBar with sleek contextual TopBar inside _create_tabs()
+        pass
 
-        btn_new = QPushButton("Yeni")
-        btn_new.setIcon(get_app_icon(["document-new"], QStyle.StandardPixmap.SP_FileIcon, "document-new.svg"))
-        btn_new.setIconSize(QSize(18, 18))
-        btn_new.clicked.connect(self._new_tournament)
-        toolbar.addWidget(btn_new)
-
-        btn_open = QPushButton("Aç")
-        btn_open.setIcon(get_app_icon(["document-open"], QStyle.StandardPixmap.SP_DialogOpenButton, "document-open.svg"))
-        btn_open.setIconSize(QSize(18, 18))
-        btn_open.clicked.connect(self._open_tournament)
-        toolbar.addWidget(btn_open)
-
-        btn_save = QPushButton("Kaydet")
-        btn_save.setIcon(get_app_icon(["document-save"], QStyle.StandardPixmap.SP_DialogSaveButton, "document-save.svg"))
-        btn_save.setIconSize(QSize(18, 18))
-        btn_save.clicked.connect(self._save_tournament)
-        toolbar.addWidget(btn_save)
-
-        btn_save_as = QPushButton("Farklı Kaydet")
-        btn_save_as.setIcon(get_app_icon(["document-save-as"], QStyle.StandardPixmap.SP_DialogSaveButton, "document-save-as.svg"))
-        btn_save_as.setIconSize(QSize(18, 18))
-        btn_save_as.clicked.connect(self._save_tournament_as)
-        toolbar.addWidget(btn_save_as)
-
-        toolbar.addSeparator()
-
-        btn_add = QPushButton("Oyuncu Ekle")
-        btn_add.setIcon(get_app_icon(["list-add", "contact-new", "user-add"], QStyle.StandardPixmap.SP_FileDialogNewFolder, "list-add.svg"))
-        btn_add.setIconSize(QSize(18, 18))
-        btn_add.clicked.connect(self._add_player)
-        toolbar.addWidget(btn_add)
-
-        btn_import = QPushButton("Liste İçe Aktar")
-        btn_import.setIcon(get_app_icon(["document-import", "insert-table", "edit-paste"], QStyle.StandardPixmap.SP_FileDialogListView, "document-import.svg"))
-        btn_import.setIconSize(QSize(18, 18))
-        btn_import.clicked.connect(self._import_player_list)
-        toolbar.addWidget(btn_import)
-
-        toolbar.addSeparator()
-
-        btn_pair = QPushButton("Eşleştir")
-        btn_pair.setIcon(get_app_icon(["media-playlist-shuffle", "view-refresh"], QStyle.StandardPixmap.SP_BrowserReload, "media-playlist-shuffle.svg"))
-        btn_pair.setIconSize(QSize(18, 18))
-        btn_pair.clicked.connect(self._generate_pairings)
-        toolbar.addWidget(btn_pair)
-
-        btn_complete = QPushButton("Turu Tamamla")
-        btn_complete.setIcon(get_app_icon(["dialog-ok-apply", "task-complete", "emblem-default"], QStyle.StandardPixmap.SP_DialogApplyButton, "dialog-ok-apply.svg"))
-        btn_complete.setIconSize(QSize(18, 18))
-        btn_complete.clicked.connect(self._complete_round)
-        toolbar.addWidget(btn_complete)
-
-
-
-    # ─── TABS ────────────────────────────────────────────────────────────
-
-
+    # ─── SIDEBAR + RESPONSIVE SHELL + TABS ───────────────────────────────
 
     def _create_tabs(self):
+        root = QWidget()
+        root_layout = QHBoxLayout(root)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+
+        # ── Left Collapsible Sidebar ──
+        self.sidebar = QFrame()
+        self.sidebar.setObjectName("Sidebar")
+        self.sidebar.setFixedWidth(216)
+        sb_layout = QVBoxLayout(self.sidebar)
+        sb_layout.setContentsMargins(10, 12, 10, 12)
+        sb_layout.setSpacing(4)
+
+        # Brand Row
+        brand_row = QHBoxLayout()
+        brand_row.setContentsMargins(4, 0, 0, 8)
+        self.sb_brand_lbl = QLabel("♟  Elite Chess")
+        self.sb_brand_lbl.setStyleSheet("font-size: 15px; font-weight: 700; letter-spacing: -0.2px;")
+        brand_row.addWidget(self.sb_brand_lbl, 1)
+
+        self.btn_sb_toggle = QPushButton("☰")
+        self.btn_sb_toggle.setProperty("ghost", True)
+        self.btn_sb_toggle.setFixedSize(30, 30)
+        self.btn_sb_toggle.setToolTip("Kenar Çubuğunu Daralt / Genişlet")
+        self.btn_sb_toggle.clicked.connect(self._toggle_sidebar_compact)
+        brand_row.addWidget(self.btn_sb_toggle)
+        sb_layout.addLayout(brand_row)
+
+        self.sb_tournament_lbl = QLabel("Yeni Turnuva")
+        self.sb_tournament_lbl.setProperty("muted", True)
+        self.sb_tournament_lbl.setContentsMargins(4, 0, 4, 10)
+        self.sb_tournament_lbl.setWordWrap(False)
+        sb_layout.addWidget(self.sb_tournament_lbl)
+
+        # Navigation items (synced 1:1 with self.tab_widget indices 0..5)
+        self.nav_buttons = []
+        nav_specs = [
+            (0, "Genel Bakış", "trophy.svg"),
+            (1, "Oyuncular", "users.svg"),
+            (2, "Turlar", "rounds.svg"),
+            (3, "Sıralama", "standings.svg"),
+            (4, "Çapraz Tablo", "crosstable.svg"),
+            (5, "Canlı Yayın", "broadcast.svg"),
+        ]
+        for idx, label, svg in nav_specs:
+            btn = QPushButton(f"  {label}")
+            btn.setProperty("nav", True)
+            btn.setProperty("active", idx == 0)
+            btn.setIcon(get_app_icon([], local_svg=svg))
+            btn.setIconSize(QSize(17, 17))
+            btn.setToolTip(label)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _, i=idx: self.tab_widget.setCurrentIndex(i))
+            sb_layout.addWidget(btn)
+            self.nav_buttons.append(btn)
+
+        sb_layout.addStretch(1)
+
+        # Sidebar Footer Quick Controls
+        self.sb_footer_dash = QPushButton("  Ana Ekran")
+        self.sb_footer_dash.setProperty("nav", True)
+        self.sb_footer_dash.setIcon(get_app_icon([], local_svg="document-open.svg"))
+        self.sb_footer_dash.setIconSize(QSize(15, 15))
+        self.sb_footer_dash.clicked.connect(self._show_dashboard)
+        sb_layout.addWidget(self.sb_footer_dash)
+
+        self.sb_footer_settings = QPushButton("  Ayarlar")
+        self.sb_footer_settings.setProperty("nav", True)
+        self.sb_footer_settings.setIcon(get_app_icon([], local_svg="preferences-system.svg"))
+        self.sb_footer_settings.setIconSize(QSize(15, 15))
+        self.sb_footer_settings.clicked.connect(self._edit_tournament_settings)
+        sb_layout.addWidget(self.sb_footer_settings)
+
+        sb_util_row = QHBoxLayout()
+        sb_util_row.setSpacing(6)
+        self.sb_btn_theme = QPushButton("Tema")
+        self.sb_btn_theme.setProperty("ghost", True)
+        self.sb_btn_theme.setToolTip("Temayı Değiştir (Açık / Koyu / Modern Koyu)")
+        self.sb_btn_theme.clicked.connect(self._cycle_theme)
+        sb_util_row.addWidget(self.sb_btn_theme)
+
+        self.sb_btn_lang = QPushButton("TR/EN")
+        self.sb_btn_lang.setProperty("ghost", True)
+        self.sb_btn_lang.setToolTip("Dil Değiştir")
+        self.sb_btn_lang.clicked.connect(self._toggle_language)
+        sb_util_row.addWidget(self.sb_btn_lang)
+        sb_layout.addLayout(sb_util_row)
+
+        root_layout.addWidget(self.sidebar)
+
+        # ── Right Content Column (Slim TopBar + Stacked/Tab Pages) ──
+        right_col = QWidget()
+        right_layout = QVBoxLayout(right_col)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(0)
+
+        self.top_bar = QFrame()
+        self.top_bar.setObjectName("TopBar")
+        tb_layout = QHBoxLayout(self.top_bar)
+        tb_layout.setContentsMargins(16, 10, 16, 10)
+        tb_layout.setSpacing(8)
+
+        self.topbar_title = QLabel("Genel Bakış")
+        self.topbar_title.setStyleSheet("font-size: 16px; font-weight: 600;")
+        tb_layout.addWidget(self.topbar_title)
+        tb_layout.addStretch(1)
+
+        # Ghost secondary actions (clean hierarchy — zero visual noise)
+        self.tb_btn_new = QPushButton("Yeni")
+        self.tb_btn_new.setProperty("ghost", True)
+        self.tb_btn_new.clicked.connect(self._new_tournament)
+        tb_layout.addWidget(self.tb_btn_new)
+
+        self.tb_btn_open = QPushButton("Aç")
+        self.tb_btn_open.setProperty("ghost", True)
+        self.tb_btn_open.clicked.connect(self._open_tournament)
+        tb_layout.addWidget(self.tb_btn_open)
+
+        self.tb_btn_save = QPushButton("Kaydet")
+        self.tb_btn_save.setProperty("ghost", True)
+        self.tb_btn_save.clicked.connect(self._save_tournament)
+        tb_layout.addWidget(self.tb_btn_save)
+
+        self.tb_btn_add_p = QPushButton("+ Oyuncu")
+        self.tb_btn_add_p.setProperty("ghost", True)
+        self.tb_btn_add_p.clicked.connect(self._add_player)
+        tb_layout.addWidget(self.tb_btn_add_p)
+
+        self.tb_btn_import = QPushButton("İçe Aktar")
+        self.tb_btn_import.setProperty("ghost", True)
+        self.tb_btn_import.clicked.connect(self._import_player_list)
+        tb_layout.addWidget(self.tb_btn_import)
+
+        self.tb_btn_complete = QPushButton("Turu Tamamla")
+        self.tb_btn_complete.setProperty("secondary", True)
+        self.tb_btn_complete.clicked.connect(self._complete_round)
+        tb_layout.addWidget(self.tb_btn_complete)
+
+        # Single Primary CTA in the TopBar
+        self.tb_btn_pair = QPushButton("Eşleştir")
+        self.tb_btn_pair.clicked.connect(self._generate_pairings)
+        tb_layout.addWidget(self.tb_btn_pair)
+
+        right_layout.addWidget(self.top_bar)
+
+        # Inner TabWidget (tabBar hidden in Sidebar mode, shown in Classic Top Tabs mode)
+        content_wrap = QWidget()
+        content_wrap_layout = QVBoxLayout(content_wrap)
+        content_wrap_layout.setContentsMargins(14, 12, 14, 10)
+        content_wrap_layout.setSpacing(0)
+
         self.tab_widget = QTabWidget()
-        self.tab_widget.setIconSize(QSize(18, 18))
-        self.setCentralWidget(self.tab_widget)
+        self.tab_widget.setIconSize(QSize(16, 16))
+        self.tab_widget.currentChanged.connect(self._on_page_changed)
+        content_wrap_layout.addWidget(self.tab_widget)
+        right_layout.addWidget(content_wrap, 1)
 
-
+        root_layout.addWidget(right_col, 1)
+        self.setCentralWidget(root)
 
         self._create_tournament_tab()
-
         self._create_players_tab()
-
         self._create_rounds_tab()
-
         self._create_standings_tab()
-
         self._create_crosstable_tab()
-
         self._create_broadcast_tab()
 
+        self._set_navigation_mode(self._sidebar_mode, save=False)
 
+    def _set_navigation_mode(self, use_sidebar: bool, save: bool = True):
+        self._sidebar_mode = use_sidebar
+        if hasattr(self, "sidebar"):
+            self.sidebar.setVisible(use_sidebar)
+        if hasattr(self, "tab_widget"):
+            self.tab_widget.tabBar().setVisible(not use_sidebar)
+        if save:
+            QSettings("EliteChess", "Settings").setValue("nav_mode", "sidebar" if use_sidebar else "tabs")
+
+    def _toggle_sidebar_compact(self):
+        self._sidebar_user_collapsed = not self._sidebar_user_collapsed
+        self._apply_sidebar_width()
+
+    def _apply_sidebar_width(self):
+        if not hasattr(self, "sidebar"):
+            return
+        compact = self._sidebar_user_collapsed or (self.width() < 960)
+        self._sidebar_compact = compact
+        self.sidebar.setFixedWidth(62 if compact else 216)
+        self.sb_brand_lbl.setVisible(not compact)
+        self.sb_tournament_lbl.setVisible(not compact)
+        self.sb_btn_theme.setVisible(not compact)
+        self.sb_btn_lang.setVisible(not compact)
+        self._update_sidebar_labels()
+
+        # Compact TopBar buttons on narrow windows so nothing ever clips
+        narrow = self.width() < 920
+        for b in (self.tb_btn_new, self.tb_btn_open, self.tb_btn_import):
+            b.setVisible(not narrow)
+
+    def _update_sidebar_labels(self):
+        if not hasattr(self, "nav_buttons"):
+            return
+        t = getattr(self, "tournament", None)
+        p_cnt = len(t.get_active_players()) if t else 0
+        r_txt = f"{t.current_round}/{t.num_rounds}" if t else "0/0"
+        live_on = bool(getattr(self, "server_thread", None))
+
+        full_labels = [
+            f"  {tr('tab_tournament')}",
+            f"  {tr('tab_players')}  ({p_cnt})",
+            f"  {tr('tab_rounds')}  ({r_txt})",
+            f"  {tr('tab_standings')}",
+            f"  {tr('tab_crosstable')}",
+            f"  {tr('tab_broadcast')}" + ("  ●" if live_on else ""),
+        ]
+        for idx, btn in enumerate(self.nav_buttons):
+            btn.setText("" if self._sidebar_compact else full_labels[idx])
+        self.sb_footer_dash.setText("" if self._sidebar_compact else "  Ana Ekran")
+        self.sb_footer_settings.setText("" if self._sidebar_compact else "  Ayarlar")
+
+    def _on_page_changed(self, index: int):
+        if hasattr(self, "nav_buttons"):
+            for i, btn in enumerate(self.nav_buttons):
+                btn.setProperty("active", i == index)
+                btn.style().unpolish(btn)
+                btn.style().polish(btn)
+        if hasattr(self, "topbar_title") and hasattr(self, "tab_widget"):
+            self.topbar_title.setText(self.tab_widget.tabText(index))
+
+    def _cycle_theme(self):
+        order = [AppTheme.DARK, AppTheme.LIGHT, AppTheme.MODERN_DARK]
+        try:
+            nxt = order[(order.index(self.current_theme) + 1) % len(order)]
+        except ValueError:
+            nxt = AppTheme.LIGHT
+        self._apply_theme(nxt)
+
+    def _toggle_language(self):
+        from i18n import get_lang
+        self._switch_language("en" if get_lang() == "tr" else "tr")
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._apply_sidebar_width()
 
     def _create_tournament_tab(self):
-
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
         widget = QWidget()
-
         layout = QVBoxLayout(widget)
+        layout.setContentsMargins(2, 2, 6, 12)
+        layout.setSpacing(14)
 
+        # ── 1. Hero Header Card ──
+        hero = QFrame()
+        hero.setProperty("card", True)
+        hero_layout = QHBoxLayout(hero)
+        hero_layout.setContentsMargins(20, 18, 20, 18)
+        hero_layout.setSpacing(16)
 
+        hero_left = QVBoxLayout()
+        hero_left.setSpacing(6)
+        self.info_name = QLabel("Yeni Turnuva")
+        self.info_name.setStyleSheet("font-size: 21px; font-weight: 700; letter-spacing: -0.3px;")
+        self.info_name.setWordWrap(True)
+        hero_left.addWidget(self.info_name)
 
-        info_group = QGroupBox("Turnuva Bilgileri")
+        meta_row = QHBoxLayout()
+        meta_row.setSpacing(10)
+        self.info_date = QLabel("—")
+        self.info_date.setProperty("pill", True)
+        self.info_location = QLabel("—")
+        self.info_location.setProperty("pill", True)
+        self.info_arbiter = QLabel("—")
+        self.info_arbiter.setProperty("pill", True)
+        meta_row.addWidget(self.info_date)
+        meta_row.addWidget(self.info_location)
+        meta_row.addWidget(self.info_arbiter)
+        meta_row.addStretch(1)
+        hero_left.addLayout(meta_row)
+        hero_layout.addLayout(hero_left, 1)
 
-        form = QFormLayout(info_group)
+        hero_btns = QHBoxLayout()
+        hero_btns.setSpacing(8)
+        btn_edit_settings = QPushButton("Ayarlar")
+        btn_edit_settings.setProperty("secondary", True)
+        btn_edit_settings.clicked.connect(self._edit_tournament_settings)
+        hero_btns.addWidget(btn_edit_settings)
 
+        btn_hero_pair = QPushButton("Turu Eşleştir")
+        btn_hero_pair.clicked.connect(self._generate_pairings)
+        hero_btns.addWidget(btn_hero_pair)
+        hero_layout.addLayout(hero_btns)
+        layout.addWidget(hero)
 
+        # ── 2. 4-Column KPI Stat Cards ──
+        kpi_grid = QGridLayout()
+        kpi_grid.setSpacing(12)
 
-        self.info_name = QLabel()
+        def make_kpi_card(title_txt: str):
+            card = QFrame()
+            card.setProperty("kpi", True)
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(16, 14, 16, 14)
+            cl.setSpacing(4)
+            lbl_t = QLabel(title_txt)
+            lbl_t.setProperty("muted", True)
+            lbl_v = QLabel("—")
+            lbl_v.setStyleSheet("font-size: 22px; font-weight: 700;")
+            lbl_s = QLabel("")
+            lbl_s.setProperty("muted", True)
+            cl.addWidget(lbl_t)
+            cl.addWidget(lbl_v)
+            cl.addWidget(lbl_s)
+            return card, lbl_v, lbl_s, cl
 
-        self.info_name.setStyleSheet("font-size: 18px; font-weight: bold;")
+        kpi_p, self.info_players, self.kpi_players_sub, _ = make_kpi_card("SPORCULAR")
+        kpi_r, self.info_rounds, self.kpi_rounds_sub, kpi_r_lay = make_kpi_card("TUR İLERLEMESİ")
+        self.kpi_progress = QProgressBar()
+        self.kpi_progress.setTextVisible(False)
+        self.kpi_progress.setRange(0, 100)
+        self.kpi_progress.setValue(0)
+        kpi_r_lay.addWidget(self.kpi_progress)
 
-        form.addRow("Turnuva:", self.info_name)
+        kpi_t, self.info_type, self.kpi_type_sub, _ = make_kpi_card("TURNUVA SİSTEMİ")
+        self.info_type.setStyleSheet("font-size: 16px; font-weight: 700;")
+        kpi_b, self.kpi_broadcast_val, self.kpi_broadcast_sub, _ = make_kpi_card("CANLI YAYIN")
+        self.kpi_broadcast_val.setStyleSheet("font-size: 16px; font-weight: 700;")
 
+        kpi_grid.addWidget(kpi_p, 0, 0)
+        kpi_grid.addWidget(kpi_r, 0, 1)
+        kpi_grid.addWidget(kpi_t, 0, 2)
+        kpi_grid.addWidget(kpi_b, 0, 3)
+        for c in range(4):
+            kpi_grid.setColumnStretch(c, 1)
+        layout.addLayout(kpi_grid)
 
+        # ── 3. Lower 2-Column Workspace Cards ──
+        lower_grid = QGridLayout()
+        lower_grid.setSpacing(12)
 
-        self.info_type = QLabel()
+        # Left: Quick Actions Card
+        qa_card = QFrame()
+        qa_card.setProperty("card", True)
+        qa_layout = QVBoxLayout(qa_card)
+        qa_layout.setContentsMargins(18, 16, 18, 16)
+        qa_layout.setSpacing(10)
+        qa_hdr = QLabel("Hızlı İşlemler")
+        qa_hdr.setStyleSheet("font-size: 14px; font-weight: 600;")
+        qa_layout.addWidget(qa_hdr)
 
-        form.addRow("Tür:", self.info_type)
+        qa_btns = QGridLayout()
+        qa_btns.setSpacing(8)
+        actions = [
+            ("+ Oyuncu Ekle", self._add_player, 0, 0),
+            ("Liste İçe Aktar (.xlsx/.csv/.nat)", self._import_player_list, 0, 1),
+            ("PDF Raporu (Sıralama)", lambda: self._export_pdf("standings"), 1, 0),
+            ("Kategori & Ödüller", self._open_category_prizes, 1, 1),
+            ("Canlı Yayın & QR Kod", lambda: self.tab_widget.setCurrentIndex(5), 2, 0),
+            ("FIDE TRF16 Dışa Aktar", self._export_trf, 2, 1),
+        ]
+        for txt, fn, r_i, c_i in actions:
+            b = QPushButton(txt)
+            b.setProperty("ghost", True)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(fn)
+            qa_btns.addWidget(b, r_i, c_i)
+        qa_layout.addLayout(qa_btns)
+        qa_layout.addStretch(1)
 
+        # Right: Tiebreaks & Top 3 Leaders Card
+        tb_card = QFrame()
+        tb_card.setProperty("card", True)
+        tb_layout = QVBoxLayout(tb_card)
+        tb_layout.setContentsMargins(18, 16, 18, 16)
+        tb_layout.setSpacing(10)
 
+        tb_hdr = QLabel("Eşitlik Bozma Sıralaması (FIDE C.07)")
+        tb_hdr.setStyleSheet("font-size: 14px; font-weight: 600;")
+        tb_layout.addWidget(tb_hdr)
 
-        self.info_date = QLabel()
-
-        form.addRow("Tarih:", self.info_date)
-
-
-
-        self.info_location = QLabel()
-
-        form.addRow("Konum:", self.info_location)
-
-
-
-        self.info_arbiter = QLabel()
-
-        form.addRow("Hakem:", self.info_arbiter)
-
-
-
-        self.info_rounds = QLabel()
-
-        form.addRow("Turlar:", self.info_rounds)
-
-
-
-        self.info_players = QLabel()
-
-        form.addRow("Oyuncular:", self.info_players)
-
-
-
-        layout.addWidget(info_group)
-
-
-
-        tb_group = QGroupBox("Eşitlik Bozma Sıralaması")
-
-        tb_layout = QVBoxLayout(tb_group)
-
-        self.info_tiebreaks = QLabel()
-
+        self.info_tiebreaks = QLabel("—")
         self.info_tiebreaks.setWordWrap(True)
-
+        self.info_tiebreaks.setProperty("muted", True)
         tb_layout.addWidget(self.info_tiebreaks)
 
-        layout.addWidget(tb_group)
+        leaders_hdr = QLabel("Güncel İlk 3 Lider")
+        leaders_hdr.setStyleSheet("font-size: 14px; font-weight: 600; margin-top: 8px;")
+        tb_layout.addWidget(leaders_hdr)
 
+        self.overview_leaders_lbl = QLabel("Turlar tamamlandığında liderler burada görünecektir.")
+        self.overview_leaders_lbl.setProperty("muted", True)
+        self.overview_leaders_lbl.setWordWrap(True)
+        tb_layout.addWidget(self.overview_leaders_lbl)
+        tb_layout.addStretch(1)
 
+        lower_grid.addWidget(qa_card, 0, 0)
+        lower_grid.addWidget(tb_card, 0, 1)
+        lower_grid.setColumnStretch(0, 1)
+        lower_grid.setColumnStretch(1, 1)
+        layout.addLayout(lower_grid)
+        layout.addStretch(1)
 
-        btn = QPushButton(" Turnuva Ayarlarını Düzenle")
-        btn.setIcon(get_app_icon(["preferences-system"], QStyle.StandardPixmap.SP_FileDialogDetailedView, "preferences-system.svg"))
-        btn.setIconSize(QSize(18, 18))
-        btn.clicked.connect(self._edit_tournament_settings)
-        layout.addWidget(btn)
-
-
-
-        layout.addStretch()
-
-        self.tab_widget.addTab(widget, get_app_icon(["trophy", "applications-games"], local_svg="trophy.svg"), "Turnuva")
+        scroll.setWidget(widget)
+        self.tab_widget.addTab(scroll, get_app_icon(["trophy"], local_svg="trophy.svg"), "Turnuva")
 
 
 
@@ -1882,54 +2155,41 @@ class MainWindow(QMainWindow):
 
 
 
-        btn_select_all = QPushButton(" Kayıt: Hepsini Seç")
-        btn_select_all.setIcon(get_app_icon(["edit-select-all"], local_svg="edit-select-all.svg"))
-        btn_select_all.setIconSize(QSize(16, 16))
+        btn_select_all = QPushButton("Kayıt: Hepsini Seç")
+        btn_select_all.setProperty("secondary", True)
         btn_select_all.clicked.connect(self._select_all_players)
         btn_layout.addWidget(btn_select_all)
 
-        btn_deselect_all = QPushButton(" Kayıt: Hepsini Temizle")
-        btn_deselect_all.setIcon(get_app_icon(["edit-clear"], local_svg="edit-clear.svg"))
-        btn_deselect_all.setIconSize(QSize(16, 16))
+        btn_deselect_all = QPushButton("Temizle")
         btn_deselect_all.setProperty("secondary", True)
         btn_deselect_all.clicked.connect(self._deselect_all_players)
         btn_layout.addWidget(btn_deselect_all)
 
-        btn_start_rank = QPushButton(" Başlangıç Sıralaması")
-        btn_start_rank.setIcon(get_app_icon(["trophy", "view-sort-ascending"], local_svg="trophy.svg"))
-        btn_start_rank.setIconSize(QSize(16, 16))
+        btn_start_rank = QPushButton("Başlangıç Sıralaması")
+        btn_start_rank.setProperty("secondary", True)
         btn_start_rank.clicked.connect(self._generate_starting_rank)
         btn_layout.addWidget(btn_start_rank)
 
-        btn_add = QPushButton(" Ekle")
-        btn_add.setIcon(get_app_icon(["list-add"], local_svg="list-add.svg"))
-        btn_add.setIconSize(QSize(16, 16))
+        btn_add = QPushButton("+ Ekle")
         btn_add.clicked.connect(self._add_player)
         btn_layout.addWidget(btn_add)
 
-        btn_edit = QPushButton(" Düzenle")
-        btn_edit.setIcon(get_app_icon(["document-edit"], local_svg="document-edit.svg"))
-        btn_edit.setIconSize(QSize(16, 16))
+        btn_edit = QPushButton("Düzenle")
+        btn_edit.setProperty("secondary", True)
         btn_edit.clicked.connect(self._edit_player)
         btn_layout.addWidget(btn_edit)
 
-        btn_del = QPushButton(" Sil")
-        btn_del.setIcon(get_app_icon(["edit-delete"], local_svg="edit-delete.svg"))
-        btn_del.setIconSize(QSize(16, 16))
+        btn_del = QPushButton("Sil")
         btn_del.setProperty("danger", True)
         btn_del.clicked.connect(self._delete_player)
         btn_layout.addWidget(btn_del)
 
-        btn_fide = QPushButton(" FIDE Import")
-        btn_fide.setIcon(get_app_icon(["applications-internet"], local_svg="applications-internet.svg"))
-        btn_fide.setIconSize(QSize(16, 16))
+        btn_fide = QPushButton("FIDE Import")
         btn_fide.setProperty("secondary", True)
         btn_fide.clicked.connect(self._fide_import)
         btn_layout.addWidget(btn_fide)
 
-        btn_team = QPushButton(" Takım Ekle")
-        btn_team.setIcon(get_app_icon(["users", "system-users"], local_svg="users.svg"))
-        btn_team.setIconSize(QSize(16, 16))
+        btn_team = QPushButton("Takım Ekle")
         btn_team.setProperty("secondary", True)
         btn_team.clicked.connect(self._add_team)
         btn_layout.addWidget(btn_team)
@@ -1988,31 +2248,28 @@ class MainWindow(QMainWindow):
 
 
 
-        btn_pair = QPushButton(" Eşleştir")
-        btn_pair.setIcon(get_app_icon(["media-playlist-shuffle"], local_svg="media-playlist-shuffle.svg"))
-        btn_pair.setIconSize(QSize(16, 16))
+        btn_pair = QPushButton("Eşleştir")
         btn_pair.clicked.connect(self._generate_pairings)
         btn_layout.addWidget(btn_pair)
 
-        btn_complete = QPushButton(" Turu Tamamla")
-        btn_complete.setIcon(get_app_icon(["dialog-ok-apply"], local_svg="dialog-ok-apply.svg"))
-        btn_complete.setIconSize(QSize(16, 16))
+        btn_complete = QPushButton("Turu Tamamla")
+        btn_complete.setProperty("secondary", True)
         btn_complete.clicked.connect(self._complete_round)
         btn_layout.addWidget(btn_complete)
 
-        btn_manual = QPushButton(" Manuel Düzenle")
+        btn_manual = QPushButton("Manuel Düzenle")
+        btn_manual.setProperty("secondary", True)
         btn_manual.setToolTip("Mevcut turda renk takası veya masa değişimi yapın (FIDE C1 kontrollü).")
         btn_manual.clicked.connect(self._open_manual_pairing_editor)
         btn_layout.addWidget(btn_manual)
 
-        btn_slips = QPushButton(" Sonuç Fişleri (PDF)")
+        btn_slips = QPushButton("Sonuç Fişleri (PDF)")
+        btn_slips.setProperty("secondary", True)
         btn_slips.setToolTip("Aktif tur için yazdırılabilir A4 masa sonuç fişleri oluşturur.")
         btn_slips.clicked.connect(lambda: self._export_pdf("result_slips"))
         btn_layout.addWidget(btn_slips)
 
-        btn_delete = QPushButton(" Turu Sil")
-        btn_delete.setIcon(get_app_icon(["edit-delete"], local_svg="edit-delete.svg"))
-        btn_delete.setIconSize(QSize(16, 16))
+        btn_delete = QPushButton("Turu Sil")
         btn_delete.setProperty("danger", True)
         btn_delete.clicked.connect(self._delete_current_round)
         btn_layout.addWidget(btn_delete)
@@ -2056,25 +2313,26 @@ class MainWindow(QMainWindow):
 
 
 
-        btn_refresh = QPushButton(" Yenile")
-        btn_refresh.setIcon(get_app_icon(["view-refresh"], local_svg="view-refresh.svg"))
-        btn_refresh.setIconSize(QSize(16, 16))
-        btn_refresh.clicked.connect(self._refresh_standings)
-        btn_layout.addWidget(btn_refresh)
+        self.btn_refresh_standings = QPushButton(" Yenile")
+        self.btn_refresh_standings.setIcon(get_app_icon(["view-refresh"], local_svg="view-refresh.svg"))
+        self.btn_refresh_standings.setIconSize(QSize(16, 16))
+        self.btn_refresh_standings.setProperty("secondary", True)
+        self.btn_refresh_standings.clicked.connect(self._refresh_standings)
+        btn_layout.addWidget(self.btn_refresh_standings)
 
-        btn_html = QPushButton(" HTML Export")
-        btn_html.setIcon(get_app_icon(["text-html"], local_svg="text-html.svg"))
-        btn_html.setIconSize(QSize(16, 16))
-        btn_html.setProperty("secondary", True)
-        btn_html.clicked.connect(self._export_html)
-        btn_layout.addWidget(btn_html)
+        self.btn_export_html = QPushButton(" HTML Export")
+        self.btn_export_html.setIcon(get_app_icon(["text-html"], local_svg="text-html.svg"))
+        self.btn_export_html.setIconSize(QSize(16, 16))
+        self.btn_export_html.setProperty("secondary", True)
+        self.btn_export_html.clicked.connect(self._export_html)
+        btn_layout.addWidget(self.btn_export_html)
 
-        btn_excel = QPushButton(" Excel Export")
-        btn_excel.setIcon(get_app_icon(["spreadsheet"], local_svg="spreadsheet.svg"))
-        btn_excel.setIconSize(QSize(16, 16))
-        btn_excel.setProperty("secondary", True)
-        btn_excel.clicked.connect(self._export_excel)
-        btn_layout.addWidget(btn_excel)
+        self.btn_export_excel = QPushButton(" Excel Export")
+        self.btn_export_excel.setIcon(get_app_icon(["spreadsheet"], local_svg="spreadsheet.svg"))
+        self.btn_export_excel.setIconSize(QSize(16, 16))
+        self.btn_export_excel.setProperty("secondary", True)
+        self.btn_export_excel.clicked.connect(self._export_excel)
+        btn_layout.addWidget(self.btn_export_excel)
 
         btn_layout.addStretch()
         layout.addLayout(btn_layout)
@@ -2127,35 +2385,60 @@ class MainWindow(QMainWindow):
 
 
 
-        # Tournament tab
-
-        self.info_name.setText(t.name or "—")
+        # Tournament Dashboard Overview
+        self.info_name.setText(t.name or "Yeni Turnuva")
+        if hasattr(self, "sb_tournament_lbl"):
+            self.sb_tournament_lbl.setText(t.name or "Yeni Turnuva")
 
         type_names = {
-
             TournamentType.SWISS: "İsviçre Sistemi",
-
             TournamentType.ROUND_ROBIN: "Round-Robin (Berger)",
-
             TournamentType.TEAM_SWISS: "Takım İsviçre",
-
         }
-
         self.info_type.setText(type_names.get(t.tournament_type, "—"))
+        if hasattr(self, "kpi_type_sub"):
+            extra = "Baku Acc." if getattr(t, "use_baku_acceleration", False) else "FIDE C.04.3 (2026)"
+            self.kpi_type_sub.setText(extra)
 
-        self.info_date.setText(t.date or "—")
-
-        self.info_location.setText(t.location or "—")
-
-        self.info_arbiter.setText(t.arbiter or "—")
+        self.info_date.setText(f"📅  {t.date}" if t.date else "📅  Tarih belirtilmedi")
+        self.info_location.setText(f"📍  {t.location}" if t.location else "📍  Konum belirtilmedi")
+        self.info_arbiter.setText(f"⚖️  {t.arbiter}" if t.arbiter else "⚖️  Hakem belirtilmedi")
 
         self.info_rounds.setText(f"{t.current_round} / {t.num_rounds}")
+        if hasattr(self, "kpi_progress"):
+            pct = int((t.current_round / t.num_rounds) * 100) if t.num_rounds > 0 else 0
+            self.kpi_progress.setValue(pct)
+            self.kpi_rounds_sub.setText(f"%{pct} tamamlandı")
 
-        self.info_players.setText(str(len(t.get_active_players())))
+        active_cnt = len(t.get_active_players())
+        total_cnt = len(t.players)
+        self.info_players.setText(str(active_cnt))
+        if hasattr(self, "kpi_players_sub"):
+            self.kpi_players_sub.setText(f"{total_cnt} kayıtlı toplam")
 
-        tb_text = " → ".join(f"{tb.value} ({tb.display_name})" for tb in t.tiebreak_order)
+        if hasattr(self, "kpi_broadcast_val"):
+            if self.server_thread:
+                self.kpi_broadcast_val.setText("●  Yayında")
+                self.kpi_broadcast_val.setStyleSheet("font-size: 16px; font-weight: 700; color: #22c55e;")
+                self.kpi_broadcast_sub.setText(f"Port {getattr(self.server_thread, 'port', 8080)}")
+            else:
+                self.kpi_broadcast_val.setText("Kapalı")
+                self.kpi_broadcast_val.setStyleSheet("font-size: 16px; font-weight: 700;")
+                self.kpi_broadcast_sub.setText("Canlı Yayın sekmesinden açın")
 
+        tb_text = "  •  ".join(f"{i+1}. {tb.value} ({tb.display_name})" for i, tb in enumerate(t.tiebreak_order))
         self.info_tiebreaks.setText(tb_text or "—")
+
+        if hasattr(self, "overview_leaders_lbl"):
+            if t.current_round > 0 and t.players:
+                top3 = calculate_all_standings(t)[:3]
+                medals = ["🥇", "🥈", "🥉"]
+                lines = [f"{medals[i]}  <b>{s['player'].full_name}</b> — {s['score']:.1f} puan" for i, s in enumerate(top3)]
+                self.overview_leaders_lbl.setText("<br>".join(lines))
+            else:
+                self.overview_leaders_lbl.setText("Turlar tamamlandığında liderler burada görünecektir.")
+
+        self._update_sidebar_labels()
 
 
 
@@ -2640,6 +2923,9 @@ class MainWindow(QMainWindow):
             ]
             for idx, key in enumerate(tab_keys):
                 self.tab_widget.setTabText(idx, tr(key))
+            self._update_sidebar_labels()
+            if hasattr(self, "topbar_title"):
+                self.topbar_title.setText(self.tab_widget.tabText(self.tab_widget.currentIndex()))
         if hasattr(self, "team_standings_group"):
             self.team_standings_group.setTitle(tr("team_standings_title"))
             self.team_standings_table.setHorizontalHeaderLabels([
@@ -3416,12 +3702,33 @@ class MainWindow(QMainWindow):
 
 
     def _apply_theme(self, theme: AppTheme):
-
+        global _ICON_TINT_COLOR
         self.current_theme = theme
+        resolved = detect_system_theme() if theme == AppTheme.SYSTEM else theme.value
+        _ICON_TINT_COLOR = "#18191c" if resolved == "light" else "#e4e6eb"
 
         stylesheet = get_stylesheet(theme)
-
         QApplication.instance().setStyleSheet(stylesheet)
+
+        # Re-tint sidebar, tab, and button icons for crisp contrast in both Light and Dark themes
+        nav_svgs = ["trophy.svg", "users.svg", "rounds.svg", "standings.svg", "crosstable.svg", "broadcast.svg"]
+        if hasattr(self, "nav_buttons"):
+            for i, btn in enumerate(self.nav_buttons):
+                if i < len(nav_svgs):
+                    ic = get_app_icon([], local_svg=nav_svgs[i])
+                    btn.setIcon(ic)
+                    if hasattr(self, "tab_widget") and i < self.tab_widget.count():
+                        self.tab_widget.setTabIcon(i, ic)
+        if hasattr(self, "sb_footer_dash"):
+            self.sb_footer_dash.setIcon(get_app_icon([], local_svg="document-open.svg"))
+        if hasattr(self, "sb_footer_settings"):
+            self.sb_footer_settings.setIcon(get_app_icon([], local_svg="preferences-system.svg"))
+        if hasattr(self, "btn_refresh_standings"):
+            self.btn_refresh_standings.setIcon(get_app_icon(["view-refresh"], local_svg="view-refresh.svg"))
+        if hasattr(self, "btn_export_html"):
+            self.btn_export_html.setIcon(get_app_icon(["text-html"], local_svg="text-html.svg"))
+        if hasattr(self, "btn_export_excel"):
+            self.btn_export_excel.setIcon(get_app_icon(["spreadsheet"], local_svg="spreadsheet.svg"))
 
 
 
@@ -3506,10 +3813,11 @@ class MainWindow(QMainWindow):
         event.accept()
 
     def _create_broadcast_tab(self):
-
-        self.broadcast_tab = QWidget()
-
-        layout = QVBoxLayout(self.broadcast_tab)
+        self.broadcast_tab = QScrollArea()
+        self.broadcast_tab.setWidgetResizable(True)
+        bc_inner = QWidget()
+        layout = QVBoxLayout(bc_inner)
+        self.broadcast_tab.setWidget(bc_inner)
 
 
 
@@ -3565,11 +3873,9 @@ class MainWindow(QMainWindow):
 
 
         self.btn_copy_link = QPushButton("🔗 Linki Kopyala")
-
+        self.btn_copy_link.setProperty("secondary", True)
         self.btn_copy_link.setEnabled(False)
-
         self.btn_copy_link.clicked.connect(self._copy_broadcast_link)
-
         ctrl_layout.addWidget(self.btn_copy_link)
 
 
@@ -3597,9 +3903,8 @@ class MainWindow(QMainWindow):
 
 
         self.btn_start_ngrok = QPushButton("🚀 Dünyaya Aç (ngrok Başlat)")
-
+        self.btn_start_ngrok.setProperty("secondary", True)
         self.btn_start_ngrok.clicked.connect(self._start_ngrok)
-
         ngrok_layout.addRow("", self.btn_start_ngrok)
 
 
@@ -3617,20 +3922,16 @@ class MainWindow(QMainWindow):
         
 
         # Cloudflare Button
-
         self.btn_start_cf = QPushButton("☁️ Cloudflare Tunnel ile Başlat (Önerilen)")
-
-        self.btn_start_cf.setFixedHeight(35)
-
-        self.btn_start_cf.setStyleSheet("background-color: #f38020; color: white; font-weight: bold;")
-
+        self.btn_start_cf.setFixedHeight(36)
+        self.btn_start_cf.setProperty("secondary", True)
         self.btn_start_cf.clicked.connect(self._toggle_cloudflare_tunnel)
         ssh_layout.addWidget(self.btn_start_cf)
 
         # SSH Button (Old)
         self.btn_start_ssh = QPushButton("⚡ localhost.run ile Başlat (Alternatif)")
+        self.btn_start_ssh.setProperty("secondary", True)
         self.btn_start_ssh.clicked.connect(self._toggle_ssh_tunnel)
-
         ssh_layout.addWidget(self.btn_start_ssh)
 
         
@@ -3651,6 +3952,7 @@ class MainWindow(QMainWindow):
         self.lbl_qr_hint.setWordWrap(True)
         qr_ctrl.addWidget(self.lbl_qr_hint)
         self.btn_qr_poster = QPushButton("QR Afişi PDF Kaydet")
+        self.btn_qr_poster.setProperty("secondary", True)
         self.btn_qr_poster.setEnabled(False)
         self.btn_qr_poster.clicked.connect(self._export_qr_poster_pdf)
         qr_ctrl.addWidget(self.btn_qr_poster)
@@ -3728,8 +4030,8 @@ class MainWindow(QMainWindow):
                 self.btn_toggle_server.setText("🛑 Web Sunucusunu Durdur")
 
                 self.btn_copy_link.setEnabled(True)
-
                 self.status_bar.showMessage("Web sunucusu başlatıldı.", 3000)
+                self._update_ui()
 
             except Exception as e:
 
@@ -3750,8 +4052,8 @@ class MainWindow(QMainWindow):
             self.btn_toggle_server.setText("🌐 Web Sunucusunu Başlat")
 
             self.btn_copy_link.setEnabled(False)
-
             self.status_bar.showMessage("Web sunucusu durduruldu.", 3000)
+            self._update_ui()
 
 
 

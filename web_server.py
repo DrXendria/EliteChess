@@ -86,43 +86,45 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
     <style>
         :root {
             color-scheme: light;
-            --bg-base: #f4f2ed;
-            --bg-glow-1: rgba(180, 131, 44, 0.14);
-            --bg-glow-2: rgba(16, 128, 86, 0.10);
-            --glass-bg: rgba(255, 255, 255, 0.72);
-            --glass-bg-strong: rgba(255, 255, 255, 0.88);
-            --glass-border: rgba(28, 25, 23, 0.09);
-            --glass-shadow: 0 10px 30px rgba(28, 25, 23, 0.07);
-            --text: #1c1917;
-            --text-muted: #6b655e;
-            --accent: #b58129;
-            --accent-soft: rgba(181, 129, 41, 0.14);
+            --bg-base: #f4f5f6;
+            --bg-glow-1: rgba(24, 25, 28, 0.05);
+            --bg-glow-2: rgba(113, 113, 122, 0.06);
+            --glass-bg: rgba(255, 255, 255, 0.80);
+            --glass-bg-strong: rgba(255, 255, 255, 0.92);
+            --glass-border: rgba(24, 25, 28, 0.09);
+            --glass-shadow: 0 8px 28px rgba(15, 23, 42, 0.06);
+            --text: #18191c;
+            --text-muted: #646a73;
+            --accent: #18191c;
+            --accent-soft: rgba(24, 25, 28, 0.08);
+            --accent-border: rgba(24, 25, 28, 0.18);
             --accent-text: #ffffff;
             --emerald: #15803d;
-            --emerald-soft: rgba(21, 128, 61, 0.12);
+            --emerald-soft: rgba(21, 128, 61, 0.11);
             --danger: #dc2626;
-            --danger-soft: rgba(220, 38, 38, 0.12);
-            --row-hover: rgba(181, 129, 41, 0.06);
-            --divider: rgba(28, 25, 23, 0.08);
+            --danger-soft: rgba(220, 38, 38, 0.11);
+            --row-hover: rgba(24, 25, 28, 0.04);
+            --divider: rgba(24, 25, 28, 0.08);
         }
         [data-theme="dark"] {
             color-scheme: dark;
-            --bg-base: #090b10;
-            --bg-glow-1: rgba(212, 168, 83, 0.13);
-            --bg-glow-2: rgba(16, 185, 129, 0.09);
-            --glass-bg: rgba(20, 24, 33, 0.64);
-            --glass-bg-strong: rgba(17, 20, 28, 0.86);
-            --glass-border: rgba(255, 255, 255, 0.09);
-            --glass-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
-            --text: #f1f5f9;
-            --text-muted: #94a3b8;
-            --accent: #d4a853;
-            --accent-soft: rgba(212, 168, 83, 0.16);
-            --accent-text: #0f1117;
+            --bg-base: #090a0c;
+            --bg-glow-1: rgba(255, 255, 255, 0.06);
+            --bg-glow-2: rgba(148, 163, 184, 0.05);
+            --glass-bg: rgba(21, 23, 27, 0.72);
+            --glass-bg-strong: rgba(17, 19, 22, 0.88);
+            --glass-border: rgba(255, 255, 255, 0.085);
+            --glass-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+            --text: #f3f4f6;
+            --text-muted: #8b909a;
+            --accent: #f3f4f6;
+            --accent-soft: rgba(255, 255, 255, 0.09);
+            --accent-border: rgba(255, 255, 255, 0.18);
+            --accent-text: #0d0e10;
             --emerald: #22c55e;
-            --emerald-soft: rgba(34, 197, 94, 0.14);
+            --emerald-soft: rgba(34, 197, 94, 0.13);
             --danger: #f87171;
-            --danger-soft: rgba(248, 113, 113, 0.14);
+            --danger-soft: rgba(248, 113, 113, 0.13);
             --row-hover: rgba(255, 255, 255, 0.035);
             --divider: rgba(255, 255, 255, 0.07);
         }
@@ -158,7 +160,7 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
         .brand-icon {
             width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0;
             display: flex; align-items: center; justify-content: center;
-            background: var(--accent-soft); border: 1px solid var(--accent);
+            background: var(--accent-soft); border: 1px solid var(--accent-border);
             font-size: 1.15rem;
         }
         .header h1 {
@@ -309,7 +311,7 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
 
         /* Badges & Semantic Colors */
         .badge { padding: 2px 7px; border-radius: 6px; font-size: 0.68rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.03em; }
-        .badge-title { background: var(--accent-soft); color: var(--accent); border: 1px solid rgba(212, 168, 83, 0.35); }
+        .badge-title { background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-border); }
         .badge-w { background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; }
         .badge-b { background: #1e293b; color: #f8fafc; border: 1px solid #475569; }
         .res-win { color: var(--emerald); font-weight: 700; }
@@ -323,7 +325,7 @@ class TournamentHandler(http.server.BaseHTTPRequestHandler):
         /* Active Match Banner in Modal */
         .active-match-box {
             padding: 0.8rem 1rem; border-radius: 12px; margin-bottom: 1rem;
-            background: var(--accent-soft); border: 1px solid rgba(212, 168, 83, 0.35);
+            background: var(--accent-soft); border: 1px solid var(--accent-border);
             display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.5rem;
         }
         .tb-strip {
