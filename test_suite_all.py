@@ -154,6 +154,8 @@ class TestLivePerformanceAndWebServer(unittest.TestCase):
                 self.assertIn("modal-content", html)
                 self.assertIn("escHtml", html)
                 self.assertIn("toggleLang", html)
+                self.assertIn("backdrop-filter", html)
+                self.assertIn("search-input", html)
 
             # 1b. Security: Path Traversal MUST be blocked with 403
             for bad_path in ("/../models.py", "/%2e%2e/models.py", "/..%2fmodels.py"):
