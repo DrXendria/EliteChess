@@ -6,7 +6,7 @@ from PyQt6.QtWidgets import (
     QLineEdit, QSpinBox, QComboBox, QPushButton, QLabel, QGroupBox,
     QListWidget, QListWidgetItem, QDialogButtonBox, QCheckBox,
     QFileDialog, QMessageBox, QTableWidget, QTableWidgetItem,
-    QHeaderView, QAbstractItemView
+    QHeaderView, QAbstractItemView, QScrollArea, QWidget
 )
 from datetime import datetime
 from PyQt6.QtCore import Qt
@@ -36,12 +36,18 @@ class TournamentDialog(QDialog):
         super().__init__(parent)
         self.tournament = tournament or Tournament()
         self.setWindowTitle("Turnuva Ayarları")
-        self.setMinimumWidth(550)
+        self.setMinimumWidth(580)
+        self.resize(600, 720)
         self._init_ui()
         self._load_data()
 
     def _init_ui(self):
-        layout = QVBoxLayout(self)
+        outer_layout = QVBoxLayout(self)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(4, 4, 4, 4)
 
         # Basic info
         info_group = QGroupBox("Turnuva Bilgileri")
@@ -105,6 +111,8 @@ class TournamentDialog(QDialog):
 
         self.tb_list = QListWidget()
         self.tb_list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.tb_list.setMinimumHeight(110)
+        self.tb_list.setMaximumHeight(150)
         tb_layout.addWidget(self.tb_list)
 
         tb_btn_layout = QHBoxLayout()
@@ -124,14 +132,16 @@ class TournamentDialog(QDialog):
         tb_layout.addLayout(tb_btn_layout)
 
         layout.addWidget(tb_group)
+        scroll.setWidget(container)
+        outer_layout.addWidget(scroll, 1)
 
-        # Buttons
+        # Buttons (always pinned cleanly at bottom)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
         buttons.accepted.connect(self._save_and_accept)
         buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        outer_layout.addWidget(buttons)
 
     def _load_data(self):
         self.name_edit.setText(self.tournament.name)
@@ -233,13 +243,17 @@ class PlayerDialog(QDialog):
         self.player = player or Player()
         self.teams = teams or []
         self.setWindowTitle("Oyuncu Düzenle" if player else "Oyuncu Ekle")
-        self.setMinimumWidth(420)
+        self.setMinimumWidth(460)
+        self.resize(480, 620)
         self._init_ui()
         self._load_data()
 
     def _init_ui(self):
-        layout = QVBoxLayout(self)
-        form = QFormLayout()
+        outer_layout = QVBoxLayout(self)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        container = QWidget()
+        form = QFormLayout(container)
 
         self.name_edit = QLineEdit()
         self.name_edit.setPlaceholderText("Ad")
@@ -312,14 +326,15 @@ class PlayerDialog(QDialog):
             self.team_combo.addItem(team.name, team.id)
         form.addRow("Takım:", self.team_combo)
 
-        layout.addLayout(form)
+        scroll.setWidget(container)
+        outer_layout.addWidget(scroll, 1)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
         buttons.accepted.connect(self._save_and_accept)
         buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        outer_layout.addWidget(buttons)
 
     def _load_data(self):
         self.name_edit.setText(self.player.name)
