@@ -1,6 +1,6 @@
 # Maintainer: Emir Cica
 pkgname=elite-chess
-pkgver=3.0.1
+pkgver=3.0.2
 pkgrel=1
 pkgdesc="FIDE Compliant Swiss Chess Tournament Manager"
 arch=('x86_64')
@@ -13,8 +13,10 @@ sha256sums=('SKIP')
 
 build() {
     cd "$srcdir/EliteChess"
+    python build_info.py || true
     pyinstaller --clean --noconsole --name "elite-chess" \
         --paths . --add-data "resources:resources" main.py
+    rm -f dist/elite-chess/_internal/libfontconfig.so*
 }
 
 package() {

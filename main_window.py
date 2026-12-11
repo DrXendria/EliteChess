@@ -298,6 +298,8 @@ from tiebreak import calculate_all_standings, calculate_team_standings
 from tournament_io import save_tournament, load_tournament, export_html, export_excel, export_trf, export_pdf_report
 from qr_utils import generate_qr_pixmap, generate_qr_data_uri
 from i18n import tr, set_lang, load_saved_lang
+from build_info import APP_VERSION, get_short_commit
+from updater import UpdateCheckThread, UpdateDialog, UpdateInfo
 
 from dialogs import (
     TournamentDialog, PlayerDialog, TeamDialog, FideSearchDialog,
@@ -1591,6 +1593,9 @@ class MainWindow(QMainWindow):
 
         self.server_thread = None
         self.cf_process = None  # Cloudflare Tunnel process
+        self._updating_restart = False
+        self._pending_update_info = None
+        self._bg_update_thread = None
 
 
 
@@ -1610,6 +1615,8 @@ class MainWindow(QMainWindow):
         self.tournament = Tournament() # Fallback
 
         QTimer.singleShot(0, self._show_dashboard)
+        if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+            QTimer.singleShot(3500, self._check_updates_silent)
 
 
 
@@ -1837,6 +1844,10 @@ class MainWindow(QMainWindow):
         # Help
         self.help_menu = menubar.addMenu(tr("menu_help"))
         help_menu = self.help_menu
+        self.check_updates_act = QAction(tr("act_check_updates"), self)
+        self.check_updates_act.triggered.connect(self._check_updates_interactive)
+        help_menu.addAction(self.check_updates_act)
+        help_menu.addSeparator()
         self.about_act = QAction(tr("act_about"), self)
         about_act = self.about_act
         about_act.triggered.connect(self._show_about)
@@ -1979,6 +1990,14 @@ class MainWindow(QMainWindow):
         self.topbar_title = QLabel("Genel Bakış")
         self.topbar_title.setStyleSheet("font-size: 16px; font-weight: 600;")
         tb_layout.addWidget(self.topbar_title)
+
+        self.tb_btn_update = QPushButton("Güncelleme")
+        self.tb_btn_update.setProperty("secondary", True)
+        self.tb_btn_update.setToolTip("GitHub'da yeni güncelleme mevcut — kurmak için tıklayın")
+        self.tb_btn_update.setVisible(False)
+        self.tb_btn_update.clicked.connect(lambda: self._check_updates_interactive(use_cached=True))
+        tb_layout.addWidget(self.tb_btn_update)
+
         tb_layout.addStretch(1)
 
         # Ghost secondary actions (clean hierarchy — zero visual noise)
@@ -3118,6 +3137,8 @@ class MainWindow(QMainWindow):
             self.auto_pair_act.setText(tr("act_auto_pair"))
             self.delete_round_act.setText(tr("act_delete_round"))
             self.complete_act.setText(tr("act_complete_round"))
+            if hasattr(self, "check_updates_act"):
+                self.check_updates_act.setText(tr("act_check_updates"))
             self.about_act.setText(tr("act_about"))
         if hasattr(self, "tab_widget") and self.tab_widget.count() >= 6:
             tab_keys = [
@@ -3143,12 +3164,45 @@ class MainWindow(QMainWindow):
 
 
     def _show_about(self):
+        short_sha = get_short_commit()
         QMessageBox.about(self, "Elite Chess Hakkında",
             "<h3>Elite Chess Tournament Manager</h3>"
-            "<p>Version 3.0.1</p>"
+            f"<p>Version {APP_VERSION} ({short_sha})</p>"
             "<p>Profesyonel satranç turnuva yönetimi ve canlı yayın sistemi.</p>"
             "<hr>"
             "<p><b>Designed & Developed by Emir Cica</b></p>")
+
+    def _check_updates_silent(self):
+        """Non-intrusive startup check against GitHub main commits & releases."""
+        if self._bg_update_thread is not None and self._bg_update_thread.isRunning():
+            return
+        self._bg_update_thread = UpdateCheckThread()
+        self._bg_update_thread.result_ready.connect(self._on_silent_update_checked)
+        self._bg_update_thread.start()
+
+    def _on_silent_update_checked(self, info: UpdateInfo):
+        if info and info.has_update:
+            self._pending_update_info = info
+            short_remote = get_short_commit(info.remote_commit or info.remote_main_commit)
+            if hasattr(self, "tb_btn_update"):
+                self.tb_btn_update.setText(f"Güncelle ({short_remote})")
+                self.tb_btn_update.setVisible(True)
+            if hasattr(self, "status_bar"):
+                self.status_bar.showMessage(
+                    f"Yeni güncelleme mevcut: {info.remote_version or 'main'} ({short_remote}) — Yardım → Güncellemeleri Kontrol Et",
+                    8000,
+                )
+
+    def _check_updates_interactive(self, use_cached: bool = False):
+        """Open the commit-aware GitHub auto-updater dialog."""
+        cached = self._pending_update_info if use_cached else None
+        dlg = UpdateDialog(self, preloaded_info=cached)
+        dlg.exec()
+        # Clear cached info if user ran a fresh check inside the dialog
+        if dlg._info is not None:
+            self._pending_update_info = dlg._info if dlg._info.has_update else None
+            if hasattr(self, "tb_btn_update"):
+                self.tb_btn_update.setVisible(bool(dlg._info.has_update))
 
     def _show_dashboard(self):
         dlg = DashboardDialog(self)
@@ -4051,7 +4105,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
 
-        if self.tournament.players:
+        if self.tournament.players and not getattr(self, "_updating_restart", False):
 
             reply = QMessageBox.question(
 

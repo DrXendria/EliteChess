@@ -801,7 +801,111 @@ class TestFideComplianceAndFeatures(unittest.TestCase):
         losers_r2 = mw._find_forfeit_losers(r2)
         self.assertEqual([p.id for _, p in losers_r2], ["a4"])
 
+    def test_commit_aware_auto_updater(self):
+        """Verify commit-aware GitHub update detection, asset selection, swap scripts, and UpdateDialog."""
+        from unittest.mock import patch
+        from PyQt6.QtWidgets import QApplication
+        import updater
 
+        app = QApplication.instance() or QApplication([])
+
+        # 1. Commit matching & version tuple parsing
+        self.assertTrue(updater._commits_match("a1b2c3d4e5f67890", "A1B2C3D"))
+        self.assertFalse(updater._commits_match("a1b2c3d", "9999999"))
+        self.assertFalse(updater._commits_match("", "a1b2c3d"))
+        self.assertGreater(updater._parse_version_tuple("v3.0.2"), updater._parse_version_tuple("v3.0.1"))
+        self.assertGreater(updater._parse_version_tuple("v3.10.0"), updater._parse_version_tuple("v3.2.0"))
+        self.assertEqual(
+            updater._extract_commit_from_body("Release\nBuild Commit: `deadbeef12345678`\n"),
+            "deadbeef12345678",
+        )
+
+        # 2. Platform asset selection (Windows .exe, Linux portable .tar.gz, Linux RPM)
+        sample_assets = [
+            {"name": "Elite_Chess_Manager.exe", "browser_download_url": "https://ex/win.exe", "size": 30_000_000},
+            {"name": "elite-chess-linux-x86_64.tar.gz", "browser_download_url": "https://ex/lin.tar.gz", "size": 45_000_000},
+            {"name": "elite-chess-3.0.2-1.x86_64.rpm", "browser_download_url": "https://ex/lin.rpm", "size": 50_000_000},
+        ]
+        with patch.object(updater.sys, "platform", "win32"):
+            a, mode = updater._select_platform_asset(sample_assets, is_frozen=True, exe_path=r"C:\Apps\Elite_Chess_Manager.exe")
+            self.assertEqual(mode, "windows_exe")
+            self.assertEqual(a["name"], "Elite_Chess_Manager.exe")
+
+        with patch.object(updater.sys, "platform", "linux"), patch.object(updater.os, "access", return_value=True):
+            a, mode = updater._select_platform_asset(sample_assets, is_frozen=True, exe_path="/home/u/.local/opt/elite-chess/elite-chess")
+            self.assertEqual(mode, "linux_tarball")
+            self.assertEqual(a["name"], "elite-chess-linux-x86_64.tar.gz")
+
+        with patch.object(updater.sys, "platform", "linux"), patch.object(updater.os, "access", return_value=False):
+            a, mode = updater._select_platform_asset(sample_assets, is_frozen=True, exe_path="/opt/elite-chess/elite-chess")
+            self.assertEqual(mode, "linux_rpm")
+            self.assertTrue(a["name"].endswith(".rpm"))
+
+        # 3. Swap script generation sanity
+        win_bat = updater.build_windows_swap_script(r"C:\Apps\Elite_Chess_Manager.exe", r"C:\Apps\Elite_Chess_Manager.exe.new")
+        self.assertIn("move /y", win_bat)
+        self.assertIn("start \"\"", win_bat)
+        lin_sh = updater.build_linux_swap_script("/home/u/.local/opt/elite-chess", "/tmp/ec_stage", exe_name="elite-chess")
+        self.assertIn('libfontconfig.so"*', lin_sh)
+        self.assertIn(".bak", lin_sh)
+
+        # 4. Mocked GitHub API: same commit must NOT false-positive even if published_at > BUILD_DATE
+        def fake_fetch_same(url, timeout=12):
+            if url.endswith("/commits/main"):
+                return {"sha": "aaaaaaa111111111111111111111111111111111", "commit": {"message": "Latest commit"}}
+            if "/releases" in url:
+                return [{
+                    "tag_name": "latest-build",
+                    "draft": False,
+                    "published_at": "2099-01-01T00:00:00Z",
+                    "body": "Build Commit: `aaaaaaa111111111111111111111111111111111`",
+                    "html_url": "https://github.com/DrXendria/EliteChess/releases/tag/latest-build",
+                    "assets": sample_assets,
+                }]
+            return None
+
+        with patch.object(updater, "_fetch_json", side_effect=fake_fetch_same), \
+             patch.object(updater, "get_local_commit", return_value="aaaaaaa111111111111111111111111111111111"), \
+             patch.object(updater.sys, "frozen", True, create=True), \
+             patch.object(updater.sys, "platform", "linux"), \
+             patch.object(updater.os, "access", return_value=True):
+            res_same = updater.check_for_updates()
+            self.assertFalse(res_same.has_update)
+
+        # 5. Mocked GitHub API: 1-commit newer rolling latest-build triggers auto-install!
+        def fake_fetch_newer(url, timeout=12):
+            if url.endswith("/commits/main"):
+                return {"sha": "bbbbbbb222222222222222222222222222222222", "commit": {"message": "fix: tiny 1-line tweak"}}
+            if "/releases" in url:
+                return [{
+                    "tag_name": "latest-build",
+                    "draft": False,
+                    "published_at": "2026-12-11T15:00:00Z",
+                    "body": "Build Commit: `bbbbbbb222222222222222222222222222222222`",
+                    "html_url": "https://github.com/DrXendria/EliteChess/releases/tag/latest-build",
+                    "assets": sample_assets,
+                }]
+            return None
+
+        with patch.object(updater, "_fetch_json", side_effect=fake_fetch_newer), \
+             patch.object(updater, "get_local_commit", return_value="aaaaaaa111111111111111111111111111111111"), \
+             patch.object(updater.sys, "frozen", True, create=True), \
+             patch.object(updater.sys, "platform", "linux"), \
+             patch.object(updater.os, "access", return_value=True):
+            res_new = updater.check_for_updates()
+            self.assertTrue(res_new.has_update)
+            self.assertTrue(res_new.can_auto_install)
+            self.assertEqual(res_new.install_mode, "linux_tarball")
+            self.assertEqual(res_new.commit_message, "fix: tiny 1-line tweak")
+
+        # 6. Headless UpdateDialog UI rendering for both states
+        dlg_ok = updater.UpdateDialog(preloaded_info=res_same)
+        self.assertIn("Güncel", dlg_ok.lbl_title.text())
+        self.assertTrue(dlg_ok.btn_install.isHidden())
+
+        dlg_upd = updater.UpdateDialog(preloaded_info=res_new)
+        self.assertIn("Mevcut", dlg_upd.lbl_title.text())
+        self.assertFalse(dlg_upd.btn_install.isHidden())
 
 
 if __name__ == "__main__":

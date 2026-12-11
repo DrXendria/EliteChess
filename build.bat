@@ -14,6 +14,8 @@ pip install -r requirements.txt pyinstaller
 echo.
 
 echo [3/3] PyInstaller ile tek dosya EXE olusturuluyor...
+copy /Y build_info.py "%TEMP%\elitechess_build_info.bak" >NUL
+python build_info.py
 python -m PyInstaller ^
     --clean ^
     --noconfirm ^
@@ -24,6 +26,10 @@ python -m PyInstaller ^
     --paths . ^
     --add-data "resources;resources" ^
     main.py
+if exist "%TEMP%\elitechess_build_info.bak" (
+    copy /Y "%TEMP%\elitechess_build_info.bak" build_info.py >NUL
+    del /F /Q "%TEMP%\elitechess_build_info.bak" >NUL
+)
 
 echo.
 if exist "dist\Elite_Chess_Manager.exe" (

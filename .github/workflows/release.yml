@@ -14,6 +14,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
+
 jobs:
   test:
     name: Run FIDE & Security Test Suite
@@ -51,7 +55,7 @@ jobs:
   build-windows:
     name: Build Windows (.exe)
     needs: [test]
-    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     steps:
       - name: Checkout Code
@@ -67,8 +71,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
-      - name: Build Executable with PyInstaller
+      - name: Stamp Build Commit & Compile Windows EXE
         run: |
+          python build_info.py --stamp "${{ github.sha }}"
           python -m PyInstaller --clean --noconsole --onefile --name "Elite_Chess_Manager" --icon "resources/logo.ico" --paths . --add-data "resources;resources" main.py
 
       - name: Upload Windows EXE Artifact
@@ -78,9 +83,9 @@ jobs:
           path: dist/Elite_Chess_Manager.exe
 
   build-linux:
-    name: Build Linux (.rpm)
+    name: Build Linux (.tar.gz & .rpm)
     needs: [test]
-    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
@@ -98,10 +103,18 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
-      - name: Compile Linux Binary & RPM
+      - name: Stamp Build Commit & Compile Linux Bundle + RPM
+        env:
+          BUILD_COMMIT_SHA: ${{ github.sha }}
         run: |
           chmod +x build_linux.sh
           ./build_linux.sh
+
+      - name: Upload Linux Portable Archive Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-tarball
+          path: dist/elite-chess-linux-x86_64.tar.gz
 
       - name: Upload RPM Artifact
         uses: actions/upload-artifact@v4
@@ -112,7 +125,7 @@ jobs:
   publish-release:
     name: Publish to GitHub Releases
     needs: [build-windows, build-linux]
-    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
@@ -124,16 +137,62 @@ jobs:
           name: windows-exe
           path: release-assets/
 
+      - name: Download Linux Portable Archive
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-tarball
+          path: release-assets/
+
       - name: Download Linux RPM Artifact
         uses: actions/download-artifact@v4
         with:
           name: linux-rpm
           path: release-assets/
 
-      - name: Create Release and Upload Binaries
+      - name: Prepare Commit Metadata
+        id: meta
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          SUBJECT="$(git log -1 --pretty=%s)"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          {
+            echo "subject<<EOF"
+            echo "${SUBJECT}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Publish Official Versioned Release (v* tags)
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: release-assets/*
           generate_release_notes: true
           draft: false
           prerelease: false
+          body: |
+            Build Commit: `${{ github.sha }}`
+            Commit: ${{ steps.meta.outputs.subject }}
+
+      - name: Update Rolling Main Tag (latest-build)
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f latest-build "${{ github.sha }}"
+          git push -f origin latest-build
+
+      - name: Publish Rolling Main Auto-Update Build
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-build
+          name: "Latest Main Build (${{ steps.meta.outputs.short_sha }})"
+          files: release-assets/*
+          draft: false
+          prerelease: true
+          make_latest: false
+          body: |
+            Automatic per-commit build from `main` for 1-click in-app auto-updates.
+
+            Build Commit: `${{ github.sha }}`
+            Commit: ${{ steps.meta.outputs.subject }}

@@ -13,6 +13,7 @@ if getattr(sys, 'frozen', False):
 
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtCore import Qt
+from build_info import APP_VERSION
 from main_window import MainWindow
 
 
@@ -20,7 +21,7 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName("Elite Chess Tournament Manager")
     app.setOrganizationName("Elite Chess")
-    app.setApplicationVersion("3.0.1")
+    app.setApplicationVersion(APP_VERSION)
 
     window = MainWindow()
     window.show()
