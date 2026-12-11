@@ -876,6 +876,8 @@ class TestFideComplianceAndFeatures(unittest.TestCase):
         def fake_fetch_newer(url, timeout=12):
             if url.endswith("/commits/main"):
                 return {"sha": "bbbbbbb222222222222222222222222222222222", "commit": {"message": "fix: tiny 1-line tweak"}}
+            if "/compare/" in url:
+                return {"status": "ahead", "ahead_by": 1, "behind_by": 0}
             if "/releases" in url:
                 return [{
                     "tag_name": "latest-build",
@@ -898,7 +900,60 @@ class TestFideComplianceAndFeatures(unittest.TestCase):
             self.assertEqual(res_new.install_mode, "linux_tarball")
             self.assertEqual(res_new.commit_message, "fix: tiny 1-line tweak")
 
-        # 6. Headless UpdateDialog UI rendering for both states
+        # 6. Regression: NEVER downgrade to an older release (e.g. local v3.0.2 on HEAD while only v3.0.1 is released)
+        def fake_fetch_older_release(url, timeout=12):
+            if url.endswith("/commits/main"):
+                return {"sha": "e7425c1ef4728f3745122b3a9c4cb9fdab07ed8c", "commit": {"message": "feat: v3.0.2"}}
+            if "/releases" in url:
+                return [{
+                    "tag_name": "v3.0.1",
+                    "draft": False,
+                    "published_at": "2026-12-10T12:00:00Z",
+                    "body": "Build Commit: `8154afb000000000000000000000000000000000`",
+                    "html_url": "https://github.com/DrXendria/EliteChess/releases/tag/v3.0.1",
+                    "assets": [sample_assets[2]],
+                }]
+            return None
+
+        with patch.object(updater, "_fetch_json", side_effect=fake_fetch_older_release), \
+             patch.object(updater, "get_local_commit", return_value="e7425c1ef4728f3745122b3a9c4cb9fdab07ed8c"), \
+             patch.object(updater.sys, "frozen", True, create=True), \
+             patch.object(updater.sys, "platform", "linux"), \
+             patch.object(updater.os, "access", return_value=True):
+            res_no_downgrade = updater.check_for_updates()
+            self.assertFalse(res_no_downgrade.has_update)
+            self.assertEqual(res_no_downgrade.download_url, "")
+
+        # 7. Regression: main is ahead (awaiting CI), latest release is older (behind) -> wait, do NOT downgrade!
+        def fake_fetch_main_ahead_old_rel(url, timeout=12):
+            if url.endswith("/commits/main"):
+                return {"sha": "ccccccc333333333333333333333333333333333", "commit": {"message": "fix: newer commit"}}
+            if "/compare/" in url and "ccccccc" in url:
+                return {"status": "ahead", "ahead_by": 1, "behind_by": 0}
+            if "/compare/" in url and "8154afb" in url:
+                return {"status": "behind", "ahead_by": 0, "behind_by": 3}
+            if "/releases" in url:
+                return [{
+                    "tag_name": "v3.0.1",
+                    "draft": False,
+                    "published_at": "2026-12-10T12:00:00Z",
+                    "body": "Build Commit: `8154afb000000000000000000000000000000000`",
+                    "html_url": "https://github.com/DrXendria/EliteChess/releases/tag/v3.0.1",
+                    "assets": [sample_assets[2]],
+                }]
+            return None
+
+        with patch.object(updater, "_fetch_json", side_effect=fake_fetch_main_ahead_old_rel), \
+             patch.object(updater, "get_local_commit", return_value="aaaaaaa111111111111111111111111111111111"), \
+             patch.object(updater.sys, "frozen", True, create=True), \
+             patch.object(updater.sys, "platform", "linux"), \
+             patch.object(updater.os, "access", return_value=True):
+            res_wait = updater.check_for_updates()
+            self.assertTrue(res_wait.has_update)
+            self.assertFalse(res_wait.can_auto_install)
+            self.assertEqual(res_wait.download_url, "")
+
+        # 8. Headless UpdateDialog UI rendering for both states
         dlg_ok = updater.UpdateDialog(preloaded_info=res_same)
         self.assertIn("Güncel", dlg_ok.lbl_title.text())
         self.assertTrue(dlg_ok.btn_install.isHidden())

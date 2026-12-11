@@ -148,8 +148,24 @@ def _select_platform_asset(assets: list[dict], is_frozen: bool, exe_path: str) -
     return (None, "manual")
 
 
+def _compare_commits(base_sha: str, head_sha: str, timeout: int = 8) -> str:
+    """Ask GitHub Compare API whether head_sha is 'ahead', 'behind', 'identical', or 'diverged' from base_sha."""
+    base = (base_sha or "").strip()
+    head = (head_sha or "").strip()
+    if not base or not head:
+        return ""
+    if _commits_match(base, head):
+        return "identical"
+    data = _fetch_json(f"https://api.github.com/repos/{GITHUB_REPO}/compare/{base}...{head}", timeout=timeout)
+    if isinstance(data, dict):
+        status = (data.get("status") or "").strip().lower()
+        if status in ("ahead", "behind", "identical", "diverged"):
+            return status
+    return ""
+
+
 def check_for_updates(timeout: int = 12) -> UpdateInfo:
-    """Check GitHub main branch commits AND releases (including rolling latest-build) for any update."""
+    """Check GitHub main branch commits AND releases (including rolling latest-build) for forward-only updates."""
     local_commit = get_local_commit()
     is_frozen = bool(getattr(sys, "frozen", False))
     exe_path = sys.executable if is_frozen else os.path.abspath(__file__)
@@ -176,19 +192,42 @@ def check_for_updates(timeout: int = 12) -> UpdateInfo:
         info.status_note = "GitHub'a erişilemedi. İnternet bağlantınızı kontrol edin."
         return info
 
-    # Running from git source checkout: compare directly against `main`!
+    # Running from git source checkout: compare directly against `main` (forward-only)!
     repo_git = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".git")
     if not is_frozen and os.path.exists(repo_git) and shutil.which("git") and info.remote_main_commit:
         info.install_mode = "git_source"
         info.remote_commit = info.remote_main_commit
-        info.remote_version = APP_VERSION
-        if not _commits_match(local_commit, info.remote_main_commit):
+        info.remote_version = f"v{APP_VERSION}"
+        if _commits_match(local_commit, info.remote_main_commit):
+            info.status_note = "Uygulama en güncel commit ile çalışıyor."
+            return info
+        cmp_main = _compare_commits(local_commit, info.remote_main_commit, timeout=min(timeout, 8))
+        if cmp_main == "behind":
+            info.status_note = "Yerel geliştirme sürümü GitHub main dalından daha güncel."
+        elif cmp_main == "ahead":
             info.has_update = True
             info.can_auto_install = True
             info.status_note = "GitHub main dalında yeni commit bulundu (git pull ile güncellenebilir)."
         else:
-            info.status_note = "Uygulama en güncel commit ile çalışıyor."
+            info.status_note = "Yerel commit GitHub ile farklılaşmış (manuel git kontrolü önerilir)."
         return info
+
+    # Fast path for packaged binaries: if already running the exact HEAD of `main`, never downgrade to older releases!
+    if local_commit and info.remote_main_commit and _commits_match(local_commit, info.remote_main_commit):
+        info.remote_version = f"v{APP_VERSION}"
+        info.remote_commit = info.remote_main_commit
+        info.status_note = "En güncel sürüm ve commit yüklü!"
+        return info
+
+    # Check whether GitHub `main` is strictly ahead or behind our local commit
+    main_cmp = ""
+    if local_commit and info.remote_main_commit:
+        main_cmp = _compare_commits(local_commit, info.remote_main_commit, timeout=min(timeout, 8))
+        if main_cmp == "behind":
+            info.remote_version = f"v{APP_VERSION}"
+            info.remote_commit = info.remote_main_commit
+            info.status_note = "Yerel derleme GitHub main dalından daha güncel."
+            return info
 
     # Packaged binary mode: inspect releases and match commit/version + OS asset
     best_rel = None
@@ -225,27 +264,42 @@ def check_for_updates(timeout: int = 12) -> UpdateInfo:
             best_pub = pub
             best_score = cand_score
 
+    release_is_newer = False
     if best_rel:
         tag = best_rel.get("tag_name") or APP_VERSION
-        info.remote_version = tag
-        info.remote_commit = best_commit or info.remote_main_commit
-        info.release_url = best_rel.get("html_url") or info.release_url
-        if best_pub:
-            info.published_at = best_pub
-        if best_asset:
-            info.download_url = best_asset.get("browser_download_url") or ""
-            info.asset_name = best_asset.get("name") or ""
-            info.asset_size = int(best_asset.get("size") or 0)
-            info.install_mode = best_mode
-
-        # Determine if this release is newer than our running build
+        local_ver_t = _parse_version_tuple(APP_VERSION)
+        remote_ver_t = _parse_version_tuple(tag) if tag.startswith("v") else None
+        version_newer = bool(remote_ver_t is not None and remote_ver_t > local_ver_t)
+        version_older = bool(remote_ver_t is not None and remote_ver_t < local_ver_t)
         same_commit = bool(best_commit and local_commit and _commits_match(local_commit, best_commit))
-        version_newer = tag.startswith("v") and _parse_version_tuple(tag) > _parse_version_tuple(APP_VERSION)
-        commit_differs = bool(best_commit and local_commit and not same_commit)
-        date_newer = bool(not same_commit and not best_commit and BUILD_DATE and best_pub and best_pub > BUILD_DATE)
-        unknown_local_commit = bool(not local_commit and (version_newer or date_newer or bool(best_commit)))
 
-        if (not same_commit) and (version_newer or commit_differs or date_newer or unknown_local_commit):
+        if not version_older and not same_commit:
+            if best_commit and local_commit:
+                rel_cmp = _compare_commits(local_commit, best_commit, timeout=min(timeout, 8))
+                if rel_cmp == "ahead":
+                    release_is_newer = True
+                elif rel_cmp in ("behind", "identical"):
+                    release_is_newer = False
+                else:
+                    # Unknown compare (e.g., unpushed local SHA): only upgrade if version or build date is strictly newer
+                    release_is_newer = version_newer or bool(BUILD_DATE and best_pub and best_pub > BUILD_DATE)
+            else:
+                date_newer = bool(not best_commit and BUILD_DATE and best_pub and best_pub > BUILD_DATE)
+                unknown_local = bool(not local_commit and (version_newer or date_newer or bool(best_commit)))
+                release_is_newer = version_newer or date_newer or unknown_local
+
+        if release_is_newer:
+            info.remote_version = tag
+            info.remote_commit = best_commit or info.remote_main_commit
+            info.release_url = best_rel.get("html_url") or info.release_url
+            if best_pub:
+                info.published_at = best_pub
+            if best_asset:
+                info.download_url = best_asset.get("browser_download_url") or ""
+                info.asset_name = best_asset.get("name") or ""
+                info.asset_size = int(best_asset.get("size") or 0)
+                info.install_mode = best_mode
+
             info.has_update = True
             info.can_auto_install = bool(
                 info.download_url and best_mode in ("windows_exe", "linux_tarball", "linux_rpm")
@@ -254,23 +308,22 @@ def check_for_updates(timeout: int = 12) -> UpdateInfo:
                 info.status_note = "Yeni sürüm / commit paketi indirip kurulmaya hazır!"
             else:
                 info.status_note = "Yeni güncelleme bulundu (GitHub Releases sayfasından indirebilirsiniz)."
-        elif info.remote_main_commit and local_commit and not _commits_match(local_commit, info.remote_main_commit):
-            info.has_update = True
-            info.can_auto_install = False
-            info.remote_commit = info.remote_main_commit
-            info.status_note = (
-                "GitHub'da yeni bir commit tespit edildi; otomatik derleme tamamlandığında "
-                "tek tıkla indirilebilecek (birkaç dakika sonra tekrar deneyin)."
-            )
-        else:
-            info.status_note = "En güncel sürüm ve commit yüklü!"
-    elif info.remote_main_commit and local_commit and not _commits_match(local_commit, info.remote_main_commit):
+            return info
+
+    # No newer release package exists yet; check if `main` has newer commits awaiting CI build
+    if main_cmp == "ahead":
         info.has_update = True
         info.can_auto_install = False
+        info.remote_version = "main"
         info.remote_commit = info.remote_main_commit
-        info.status_note = "Yeni commit mevcut ancak henüz derlenmiş paket bulunamadı."
+        info.status_note = (
+            "GitHub'da yeni bir commit tespit edildi; otomatik derleme tamamlandığında "
+            "tek tıkla indirilebilecek (birkaç dakika sonra tekrar deneyin)."
+        )
     else:
-        info.status_note = "En güncel sürümü kullanıyorsunuz."
+        info.remote_version = f"v{APP_VERSION}"
+        info.remote_commit = info.remote_main_commit or local_commit
+        info.status_note = "En güncel sürüm ve commit yüklü!"
 
     return info
 
